@@ -46,7 +46,18 @@ pub struct Sidebar {
 
 #[allow(clippy::new_without_default)]
 impl Sidebar {
-    const NAVIGATION_PAGE_COUNT: usize = 7;
+    pub(crate) fn new_region() -> Region {
+        let mut region = Region::default();
+        if let Some(bytes) = crate::Embedded::get("toml/region.toml")
+            && let Ok(source) = std::str::from_utf8(bytes.data.as_ref())
+        {
+            region.config = source.to_owned();
+        }
+        region
+    }
+
+    const NAVIGATION_PAGE_COUNT: usize =
+        7 + cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")) as usize;
     const ACTION_PARAMS_EDITOR: &'static str = "Action Params TOML";
     const PROJECT_ACTION_PARAMS_EDITOR: &'static str = "Project Action Params TOML";
 
@@ -659,6 +670,8 @@ impl Sidebar {
         sidebar_pages.add_canvas(self.debug.setup(ctx));
         sidebar_pages.add_canvas(self.help.setup(ctx));
         sidebar_pages.add_canvas(crate::procedural_material::material_canvas());
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        sidebar_pages.add_canvas(crate::editor::ai::canvas());
         sidebar_pages.set_index(0);
 
         let mut pages_canvas = TheCanvas::default();
@@ -712,6 +725,8 @@ impl Sidebar {
             "Procedural materials".into(),
             "paint-bucket".into(),
         );
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        sidebar_tabs.add_text_status("AI".into(), fl!("tooltip_sidebar_ai"));
         sidebar_tabs.set_item_width(30);
 
         let mut tab_layout = TheHLayout::new(TheId::named("Sidebar Tab Layout"));
@@ -2878,14 +2893,7 @@ impl Sidebar {
                         }
                     }
                 } else if id.name == "Add Region" {
-                    // Add Region
-                    let mut region = Region::default();
-                    if let Some(bytes) = crate::Embedded::get("toml/region.toml") {
-                        if let Ok(source) = std::str::from_utf8(bytes.data.as_ref()) {
-                            region.config = source.to_string();
-                        }
-                    }
-                    let atom = ProjectUndoAtom::AddRegion(region);
+                    let atom = ProjectUndoAtom::AddRegion(Self::new_region());
                     atom.redo(project, ui, ctx, server_ctx);
                     server_ctx.history.write().add_undo(atom, ctx);
                 } else if id.name == "Import Region" {
@@ -5028,6 +5036,17 @@ impl Sidebar {
         server_ctx: &mut CreatorContext,
     ) -> Result<usize, String> {
         let requests = collect_editor_automation_requests(source)?;
+        self.execute_editor_requests(&requests, ui, ctx, project, server_ctx)
+    }
+
+    pub(crate) fn execute_editor_requests(
+        &mut self,
+        requests: &[EditorAutomationRequest],
+        ui: &mut TheUI,
+        ctx: &mut TheContext,
+        project: &mut Project,
+        server_ctx: &mut CreatorContext,
+    ) -> Result<usize, String> {
         for (index, request) in requests.iter().enumerate() {
             let result = match request {
                 EditorAutomationRequest::Action(request) => {
@@ -5409,9 +5428,10 @@ mod tests {
         assert_eq!(Sidebar::next_navigation_page(2, false), 3);
         assert_eq!(Sidebar::next_navigation_page(3, false), 4);
         assert_eq!(Sidebar::next_navigation_page(4, false), 5);
-        assert_eq!(Sidebar::next_navigation_page(0, true), 6);
+        let last = Sidebar::NAVIGATION_PAGE_COUNT - 1;
+        assert_eq!(Sidebar::next_navigation_page(0, true), last);
         assert_eq!(Sidebar::next_navigation_page(5, false), 6);
-        assert_eq!(Sidebar::next_navigation_page(6, false), 0);
+        assert_eq!(Sidebar::next_navigation_page(last, false), 0);
         assert_eq!(Sidebar::next_navigation_page(6, true), 5);
         assert_eq!(Sidebar::next_navigation_page(5, true), 4);
         assert_eq!(Sidebar::next_navigation_page(4, true), 3);

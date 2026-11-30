@@ -1,4 +1,4 @@
-use rusterix::vm::{Execution, HostHandler, VM, VMValue};
+use rusterix::vm::{Execution, HostHandler, Scanner, TokenType, VM, VMValue};
 
 pub const EDITOR_ACTION_FUNCTION: &str = "editor_action";
 pub const EDITOR_TOOL_FUNCTION: &str = "editor_tool";
@@ -68,13 +68,59 @@ impl HostHandler for EditorActionHost {
 pub fn collect_editor_automation_requests(
     source: &str,
 ) -> Result<Vec<EditorAutomationRequest>, String> {
+    collect_requests(source, None)
+}
+
+pub(crate) fn collect_assistant_editor_requests(
+    source: &str,
+) -> Result<Vec<EditorAutomationRequest>, String> {
+    if source.len() > 16 * 1024 {
+        return Err("Editor script exceeds 16 KiB".into());
+    }
+    check_assistant_source(source)?;
+    let requests = collect_requests(source, Some(10_000))?;
+    if requests.len() > 128 {
+        return Err("Editor script exceeds 128 actions or tool selections".into());
+    }
+    Ok(requests)
+}
+
+/// The model supplies project source, while the editor owns host file access.
+pub(crate) fn check_assistant_source(source: &str) -> Result<(), String> {
+    let mut scanner = Scanner::new(source.to_owned());
+    let mut depth: usize = 0;
+    let mut statement_tokens = 0;
+    loop {
+        match scanner.scan_token().kind {
+            TokenType::Eof => return Ok(()),
+            TokenType::Import => return Err("Assistant scripts cannot import host files".into()),
+            TokenType::LeftBrace | TokenType::LeftParen => depth += 1,
+            TokenType::RightBrace | TokenType::RightParen => depth = depth.saturating_sub(1),
+            TokenType::Semicolon => statement_tokens = 0,
+            _ => {}
+        }
+        statement_tokens += 1;
+        if depth > 48 || statement_tokens > 512 {
+            return Err("Split the script into smaller expressions or statements".into());
+        }
+    }
+}
+
+fn collect_requests(
+    source: &str,
+    instructions: Option<usize>,
+) -> Result<Vec<EditorAutomationRequest>, String> {
     let mut vm = VM::default();
     vm.register_host_function(EDITOR_ACTION_FUNCTION, 2)?;
     vm.register_host_function(EDITOR_TOOL_FUNCTION, 1)?;
     let program = vm.prepare_str(source).map_err(|error| error.to_string())?;
     let mut execution = Execution::new(program.globals);
     let mut host = EditorActionHost::default();
-    execution.execute_host(&program.body, &program, &mut host);
+    if let Some(instructions) = instructions {
+        execution.execute_host_bounded(&program.body, &program, &mut host, instructions)?;
+    } else {
+        execution.execute_host(&program.body, &program, &mut host);
+    }
 
     if let Some(error) = host.error {
         Err(error)
@@ -86,6 +132,25 @@ pub fn collect_editor_automation_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assistant_editor_scripts_are_project_local_and_bounded() {
+        assert!(
+            collect_assistant_editor_requests(r#"import "outside.eldrin";"#)
+                .unwrap_err()
+                .contains("host files")
+        );
+        assert_eq!(
+            collect_assistant_editor_requests(r#"editor_tool("tool.geometry");"#)
+                .unwrap()
+                .len(),
+            1
+        );
+        let script = r#"for (let i = 0; i < 100000; i = i + 1) { editor_tool("tool.geometry"); }"#;
+        let error = collect_assistant_editor_requests(script).unwrap_err();
+        assert!(error.contains("execution budget"), "{error}");
+        assert!(check_assistant_source("日本語").is_ok());
+    }
 
     #[test]
     fn eldrin_collects_ordered_editor_action_requests() {

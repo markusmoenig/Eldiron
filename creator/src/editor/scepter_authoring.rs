@@ -9,6 +9,18 @@ use serde_json::{Value as Json, json};
 use shared::material_composition::{CompositionSurface, MapMaterialBinding, MaterialComposition};
 use std::sync::Arc;
 
+pub(super) fn project_conflict(session: String, revision: String, session_changed: bool) -> Json {
+    let (code, error) = if session_changed {
+        ("project_session_changed", "The active project changed.")
+    } else {
+        (
+            "project_revision_changed",
+            "The project changed. Inspect the current target before retrying the edit.",
+        )
+    };
+    json!({"ok":false,"http_status":409,"code":code,"error":error,"session":session,"revision":revision})
+}
+
 impl Editor {
     pub(super) fn scepter_session(&self) -> String {
         self.documents.sessions[self.documents.active_session].id.to_string()
@@ -96,6 +108,15 @@ impl Editor {
             i.data.hash(&mut h);
             i.source.hash(&mut h);
         }
+        for screen in self.documents.project.screens.values() {
+            screen.id.hash(&mut h);
+            screen.name.hash(&mut h);
+            screen.settings.hash(&mut h);
+            screen.map.changed.hash(&mut h);
+            for sector in &screen.map.sectors {
+                (sector.creator_id, &sector.name, sector.properties.get_str("data")).hash(&mut h);
+            }
+        }
         format!("{:016x}", h.finish())
     }
     pub(super) fn scepter_hash_sector_data(&self, hash: &mut impl std::hash::Hasher) {
@@ -115,14 +136,41 @@ impl Editor {
         ctx: &mut TheContext,
     ) {
         let session = self.scepter_session();
-        let revision = self.scepter_revision();
-        if (request.command.is_mutation()
-            && (request.session.as_deref() != Some(&session)
-                || request.revision.as_deref() != Some(&revision)))
-            || request.session.as_ref().is_some_and(|v| v != &session)
-            || request.revision.as_ref().is_some_and(|v| v != &revision)
+        if request.session.as_deref() == Some(&session)
+            && request.revision.is_some()
         {
-            job.finish(json!({"ok":false,"http_status":409,"error":"Project session or revision changed; inspect before retrying","session":session,"revision":revision}));
+            let checkpoint = match &request.command {
+                Command::GraphAddNode(_) | Command::GraphDuplicateBranch(_) | Command::GraphEdit(_)
+                | Command::GraphUndo(_) | Command::GraphRedo(_) => Some(("Nodes", false)),
+                Command::PrefabEdit(_) | Command::PrefabGraphEdit(_) => Some(("Prefabs", true)),
+                Command::ScreenEdit(_) => Some(("Data", false)),
+                _ => None,
+            };
+            if let Some((name, editor_dock)) = checkpoint {
+                let result = {
+                    let mut docks = self.server_ctx.docks.write();
+                    let dock = if editor_dock { docks.editor_docks.get_mut(name) }
+                        else { docks.docks.get_mut(name) };
+                    dock.map_or(Ok(false), |dock| dock.commit_pending_edits(
+                        ctx, &mut self.documents.project, &self.server_ctx.jobs,
+                        &self.server_ctx.reference, &self.server_ctx.history,
+                    ))
+                };
+                if let Err(error) = result {
+                    job.finish(json!({"ok":false,"http_status":409,"error":error,
+                        "session":session,"revision":self.scepter_revision()}));
+                    return;
+                }
+            }
+        }
+        let revision = self.scepter_revision();
+        let mutation = request.command.is_mutation();
+        let session_changed = request.session.as_ref().is_some_and(|v| v != &session)
+            || ((mutation || job.is_assistant()) && request.session.is_none());
+        let stale_revision = (mutation && request.revision.as_deref() != Some(&revision))
+            || (!job.is_assistant() && request.revision.as_ref().is_some_and(|v| v != &revision));
+        if session_changed || stale_revision {
+            job.finish(project_conflict(session, revision, session_changed));
             return;
         }
         let preview = match &request.command {
@@ -184,13 +232,19 @@ impl Editor {
                     json!({"command":eldiron_scepter::ScepterLorebook::built_in().describe_command(&name).ok_or("Unknown command")?})
                 }
                 Command::ProjectDescribe => json!({"project":self.scepter_project_snapshot()}),
+                Command::ProjectObjects(query) => self.scepter_project_objects(query),
+                Command::ProjectReadObject(target) => self.scepter_read_object(target)?,
+                Command::ProjectSelectObject(target) => self.scepter_select_object(target, ui, ctx)?,
+                Command::ProjectCreateObject(c) => self.scepter_create_object(c, ui, ctx)?,
+                Command::ProjectRenameObject(c) => self.scepter_rename_object(c, ui, ctx)?,
+                Command::ProjectRemoveObject(target) => self.scepter_remove_object(target, ui, ctx)?,
                 Command::ProjectSave => {
                     let path = self.documents.project_path.clone().ok_or(
                         "The project has no file path. Use Save As in Creator first.",
                     )?;
                     self.commit_authoring_views(ctx)?;
                     if self.scepter_revision() != revision {
-                        json!({"http_status":409,"error":"Pending authoring edits changed the project; inspect before retrying"})
+                        project_conflict(session.clone(), self.scepter_revision(), false)
                     } else {
                         let path = self.save_active_project_to_path(path, ui, ctx)?;
                         ctx.ui.invalidate_paint();
@@ -206,6 +260,7 @@ impl Editor {
                 Command::RegionSummary(c) => {
                     json!({"summary":self.scepter_region_summary(&region_request(c.region,false,c.include_ascii))})
                 }
+                Command::SectorLookup(c) => self.scepter_sector_lookup(c)?,
                 Command::TileList(c) => {
                     let mut value = self.scepter_tiles_snapshot();
                     if let Some(tiles) = value["tiles"].as_array_mut() {
@@ -228,6 +283,26 @@ impl Editor {
                     value["counts"]["tiles"] = json!(value["tiles"].as_array().map_or(0, Vec::len));
                     json!({"tiles":value})
                 }
+                Command::TileContactSheet(c) => self.scepter_tile_contact_sheet(c)?,
+                Command::TileCreateFromRgba(c) => self.scepter_create_bitmap_tile(c, ui, ctx)?,
+                Command::TileSetMeta(c) => self.scepter_set_tile_metadata(c, ui, ctx)?,
+                Command::TilesetList => self.scepter_tileset_list(),
+                Command::TilesetInspect(c) => self.scepter_tileset_inspect(c.tileset.as_deref())?,
+                Command::TilesetGridDetect(c) => self.scepter_tileset_grid(&c.tileset)?,
+                Command::TilesetListUnimported(c) => self.scepter_tileset_unimported(c)?,
+                Command::TilesetImportTile(c) => self.scepter_import_tileset(eldiron_scepter::TilesetImportBatch {
+                    tileset: c.tileset, grid_size: None,
+                    imports: vec![eldiron_scepter::TilesetImportSpec::Tile { cell: c.cell, meta: c.meta }],
+                }, ui, ctx)?,
+                Command::TilesetImportAnim(c) => self.scepter_import_tileset(eldiron_scepter::TilesetImportBatch {
+                    tileset: c.tileset, grid_size: None,
+                    imports: vec![eldiron_scepter::TilesetImportSpec::Anim { cells: c.cells, meta: c.meta }],
+                }, ui, ctx)?,
+                Command::TilesetImportMulti(c) => self.scepter_import_tileset(eldiron_scepter::TilesetImportBatch {
+                    tileset: c.tileset, grid_size: None,
+                    imports: vec![eldiron_scepter::TilesetImportSpec::Multi { rect: c.rect, name: c.name, tags: c.tags }],
+                }, ui, ctx)?,
+                Command::TilesetImportBatch(c) => self.scepter_import_tileset(c, ui, ctx)?,
                 Command::MaterialList => json!({
                     "palette":self.documents.project.palette.colors.iter().enumerate().filter_map(|(i,c)|c.as_ref().map(|c|json!({"index":i,"rgba":c.to_u8_array()}))).collect::<Vec<_>>(),
                     "materials":self.documents.project.procedural_materials.keys().map(|id|json!({"id":id,"tile":self.scepter_tile_summary(id),"composition":self.documents.project.material_compositions.contains_key(id),"binding":self.documents.project.map_material_bindings.get(id)})).collect::<Vec<_>>(),
@@ -274,9 +349,23 @@ impl Editor {
                     "bindings":self.documents.project.map_material_bindings.iter().filter(|(_,b)|b.map==map.id).map(|(id,b)|json!({"material":id,"surface":b.surface})).collect::<Vec<_>>()})
                 }
                 Command::Transaction(c) => self.scepter_transaction(job.clone(), c, ui, ctx)?,
+                Command::GraphOwners => self.scepter_graph_owners(),
+                Command::GraphGet(c) => self.scepter_graph_get(c)?,
+                Command::GraphOpen(c) => self.scepter_graph_action(super::scepter_graph::GraphAction::Open(c), ui, ctx)?,
+                Command::GraphDuplicateBranch(c) => self.scepter_graph_action(super::scepter_graph::GraphAction::Duplicate(c), ui, ctx)?,
+                Command::GraphAddNode(c) => self.scepter_graph_action(super::scepter_graph::GraphAction::Add(c), ui, ctx)?,
+                Command::GraphEdit(c) => self.scepter_graph_action(super::scepter_graph::GraphAction::Edit(c), ui, ctx)?,
+                Command::GraphUndo(c) => self.scepter_graph_action(super::scepter_graph::GraphAction::History(c, false), ui, ctx)?,
+                Command::GraphRedo(c) => self.scepter_graph_action(super::scepter_graph::GraphAction::History(c, true), ui, ctx)?,
+                Command::MapGet(c) => self.scepter_map_get(c)?,
+                Command::MapSelect(c) => self.scepter_map_select(c, ui, ctx)?,
+                Command::ScreenEdit(c) => self.scepter_screen_edit(c, ui, ctx)?,
+                Command::PrefabEdit(c) => self.scepter_prefab_edit(c, ui, ctx)?,
+                Command::PrefabGraphGet(c) => self.scepter_prefab_graph_get(c)?,
+                Command::PrefabGraphEdit(c) => self.scepter_prefab_graph_edit(c, ui, ctx)?,
                 Command::EditorContext => self.scepter_context(ui),
                 Command::EditorSelect(c) => self.scepter_select(c, ui, ctx)?,
-                Command::EditorFocus(c) => self.scepter_focus(c, ui, ctx)?,
+                Command::EditorFocus(c) => self.scepter_focus(c, job.is_assistant(), ui, ctx)?,
                 Command::ProjectChanges(c) => self.scepter_changes(c, ui),
                 Command::EntityTemplates => self.scepter_entity_templates(),
                 Command::RegionEntities(c) => {
@@ -395,19 +484,34 @@ impl Editor {
                     ui,
                     ctx,
                 )?,
+                Command::RegionPaintOutline(c) => self.scepter_transaction(
+                    job.clone(),
+                    Transaction { operations: vec![EditOperation::PaintCells(super::scepter_tiles::outline_cells(c)?)], dry_run: false },
+                    ui, ctx,
+                )?,
                 Command::ScriptGet(c) => self.scepter_get_script(&c),
                 Command::ScriptValidate(c) => {
+                    if job.is_assistant() {
+                        crate::actionscript::check_assistant_source(&c.source)?;
+                    }
                     self.scepter_validate_eldrin_source(&c.target, &c.source)
                 }
-                Command::ScriptPatch(c) => self.scepter_apply_script_patch(c, ctx),
+                Command::ScriptPatch(c) => {
+                    if job.is_assistant() {
+                        crate::actionscript::check_assistant_source(&c.patch)?;
+                    }
+                    self.scepter_apply_script_patch(c, ctx)
+                }
                 Command::AttributesGet(c) => self.scepter_get_attributes(&c),
                 Command::AttributesPatch(c) => self.scepter_apply_attributes_patch(c, ctx),
                 Command::ActionList(c) => self.scepter_action_catalog(&c, ctx),
                 Command::ActionRun(c) => self.scepter_run_action(c, ui, ctx),
-                Command::ActionRunScript(c) => self.scepter_run_action_script(c, ui, ctx),
+                Command::ActionRunScript(c) => self.scepter_run_action_script(c, job.is_assistant(), ui, ctx),
                 Command::ToolList(c) => self.scepter_tool_catalog(&c),
                 Command::ToolSelect(c) => self.scepter_select_tool(c, ui, ctx),
-                _ => return Err("Command is not executable".into()),
+                Command::RegionRenderPreview(_) | Command::TransactionPreview(_) => {
+                    unreachable!("Preview commands are dispatched before editor mutations")
+                }
             })
         })();
         let mut result = result.unwrap_or_else(failure);
@@ -477,12 +581,13 @@ impl Editor {
         if transaction.dry_run {
             return Ok(json!({"dry_run":true,"operations":results}));
         }
-        Ok(self.scepter_commit(staged, results, ui, ctx))
+        Ok(self.scepter_commit(staged, results, job.is_assistant(), ui, ctx))
     }
     pub(super) fn scepter_commit(
         &mut self,
         staged: Project,
         results: Vec<Json>,
+        assistant: bool,
         ui: &mut TheUI,
         ctx: &mut TheContext,
     ) -> Json {
@@ -491,6 +596,20 @@ impl Editor {
             || self.documents.project.procedural_appearances != staged.procedural_appearances
             || self.documents.project.material_compositions != staged.material_compositions
             || self.documents.project.tiles.len() != staged.tiles.len();
+        let reveal_region = assistant.then(|| {
+            let mut affected = staged.regions.iter().enumerate().filter(|(_, region)| {
+                self.documents.project.get_region(&region.id)
+                    .is_some_and(|old| old.map.changed != region.map.changed)
+            });
+            let (first, region) = affected.next()?;
+            let current = self.server_ctx.shared.curr_region;
+            if region.id == current {
+                return Some(first);
+            }
+            let Some(second) = affected.next() else { return Some(first) };
+            std::iter::once(second).chain(affected)
+                .find_map(|(index, region)| (region.id == current).then_some(index))
+        }).flatten();
         let old = std::mem::replace(&mut self.documents.project, staged);
         crate::undo::project_helper::refresh_region_tree_diff(ui, &old, &self.documents.project);
         let missing_selection = match self.server_ctx.shared.pc {
@@ -519,6 +638,10 @@ impl Editor {
             );
         }
 
+        if let Some(index) = reveal_region {
+            self.scepter_reveal_region(index, true, ui, ctx);
+        }
+        ctx.ui.send(TheEvent::Custom(TheId::named("Map Selection Changed"), TheValue::Empty));
         self.server_ctx.history.write().add_undo(
             ProjectUndoAtom::ProjectEdit(
                 "Scepter transaction".into(),
@@ -528,11 +651,14 @@ impl Editor {
             ctx,
         );
         crate::utils::editor_scene_full_rebuild(&self.documents.project, &self.server_ctx);
-        update_region(ctx, &self.server_ctx.reference);
+        self.server_ctx.tools.write()
+            .update_geometry_overlay_3d(&mut self.documents.project, &mut self.server_ctx);
+        ctx.ui.send(TheEvent::Custom(TheId::named("Update Minimap"), TheValue::Empty));
+        ctx.ui.invalidate_paint();
         if materials_changed {
             material_refresh(ctx);
         }
-        json!({"operations":results,"undo_steps":1})
+        json!({"operations":results,"undo_steps":1,"applied":true})
     }
 }
 fn region_request(
@@ -1270,6 +1396,138 @@ material "surface" called "Test surface"
         };
         assert!(stage(&p, &tx).unwrap_err().contains("overflows"));
     }
+    #[cfg(feature = "native-render")]
+    #[test]
+    #[ignore = "requires a native GPU for the Creator viewport and MaterialZ preview"]
+    fn assistant_windmill_reveals_map_and_undo_with_authoring_open() {
+        use crate::dockmanager::DockManagerState;
+
+        let mut project = Project::default();
+        let region = project.regions[0].id;
+        let map = &mut project.regions[0].map;
+        let sector = super::super::scepter_map::polygon(
+            map, &[[4., 4.], [9., 4.], [9., 9.], [4., 9.]], "", None,
+        ).unwrap();
+        map.selected_sectors = vec![sector];
+        map.find_sector_mut(sector).unwrap().properties.set(
+            "data".into(), Value::Str("title = 'Windmill'".into()),
+        );
+        let mat = Uuid::new_v4();
+        let tower = Uuid::new_v4();
+        let blade = Uuid::new_v4();
+        let bundle = material(&project, mat, 37);
+        let operations = json!([
+            {"op":"material_put","params":{"id":mat,"bundle":bundle}},
+            {"op":"geometry_create","params":{
+                "id":tower,"region":{"id":region},"name":"Windmill tower","shape":"cylinder",
+                "min":[5.7,0,5.7],"max":[7.3,3.5,7.3],"material":{"id":mat}
+            }},
+            {"op":"geometry_create","params":{
+                "id":blade,"region":{"id":region},"name":"Windmill sail","shape":"box",
+                "min":[4.5,2.5,5.4],"max":[8.5,2.8,5.7],"material":{"id":mat}
+            }}
+        ]);
+
+        let mut editor = Editor::with_project(project);
+        editor.bind_native_reference_context(
+            pollster::block_on(renderkit::GpuContext::headless()).unwrap(),
+        );
+        let mut ui = TheUI::new();
+        let mut ctx = TheContext::new(1200, 800, 1.0);
+        ctx.framebuffer_width = 1200;
+        ctx.framebuffer_height = 800;
+        ui.init(&mut ctx);
+        ctx.ui.command_paint = true;
+        ui.canvas.root = true;
+        ui.canvas.set_dim(TheDim::sized(1200, 800), &mut ctx);
+        editor.init_ui(&mut ui, &mut ctx);
+        editor.server_ctx.shared.curr_region = region;
+        editor.server_ctx.shared.pc = ProjectContext::Region(region);
+        editor.server_ctx.tools.write().authoring_mode = true;
+        editor.server_ctx.docks.write().set_dock(
+            "Authoring".into(), &mut ui, &mut ctx, &editor.documents.project, &mut editor.server_ctx,
+        );
+        let request = serde_json::from_value(json!({
+            "session": editor.scepter_session(), "revision": "before-authoring",
+            "command": "sector.lookup", "params": {"label": "Windmill"}
+        })).unwrap();
+        let job = Arc::new(crate::scepter::jobs::Job::for_assistant(Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        )));
+        assert!(job.begin());
+        editor.scepter_execute(request, job.clone(), &mut ui, &mut ctx);
+        let lookup = job.response(std::time::Duration::ZERO);
+        assert_eq!(lookup["ok"], true, "{lookup}");
+        assert_eq!(lookup["sectors"][0]["id"], sector);
+        assert_eq!(lookup["revision"], editor.scepter_revision());
+
+        ui.prepare_paint_layout(&mut ctx);
+        assert!(ui.get_widget("PolyView").is_some_and(|widget| widget.dim().is_valid()));
+        editor.server_ctx.docks.write().edit_maximize(
+            &mut ui, &mut ctx, &mut editor.documents.project, &mut editor.server_ctx,
+        );
+        assert!(editor.server_ctx.docks.read().state == DockManagerState::Maximized);
+        ui.prepare_paint_layout(&mut ctx);
+        let mut world_visible = false;
+        ui.canvas.visit_visible_widgets(&mut |widget| {
+            world_visible |= widget.id().name == "PolyView" && widget.dim().is_valid();
+        });
+        assert!(!world_visible, "The maximized Authoring dock must cover the map before the edit");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        editor.scepter_sender = Some(sender.into());
+
+        for dry_run in [true, false] {
+            let request: ScepterRequest = serde_json::from_value(json!({
+                "session":editor.scepter_session(),"revision":editor.scepter_revision(),
+                "command":"project.transaction","params":{"operations":operations,"dry_run":dry_run}
+            })).unwrap();
+            let job = Arc::new(crate::scepter::jobs::Job::for_assistant(Arc::new(
+                std::sync::atomic::AtomicBool::new(false),
+            )));
+            assert!(job.begin());
+            editor.scepter_execute(request, job.clone(), &mut ui, &mut ctx);
+            let crate::scepter::ScepterEvent::PreparedEdit(edit) =
+                receiver.recv_timeout(std::time::Duration::from_secs(20)).unwrap()
+            else { panic!("Expected a prepared edit") };
+            assert_eq!(editor.scepter_finish_staged(edit, &mut ui, &mut ctx), !dry_run);
+            let result = job.response(std::time::Duration::ZERO);
+            assert_eq!(result["ok"], true, "{result}");
+            assert_eq!(result["applied"] == true, !dry_run);
+            assert_eq!(editor.documents.project.procedural_materials.contains_key(&mat), !dry_run);
+        }
+        let selected = editor.documents.project.regions[0].map.selected_sectors.clone();
+        assert_eq!(selected, vec![sector]);
+        assert_eq!(editor.server_ctx.docks.read().dock, "Authoring");
+        assert!(editor.server_ctx.docks.read().state == DockManagerState::Minimized);
+        ui.prepare_paint_layout(&mut ctx);
+        let mut views = (false, false);
+        ui.canvas.visit_visible_widgets(&mut |widget| {
+            if widget.dim().is_valid() {
+                views.0 |= widget.id().name == "PolyView";
+                views.1 |= widget.id().name == "DockAuthoringEditor";
+            }
+        });
+        assert_eq!(views, (true, true));
+
+        let request: RegionRenderPreview = serde_json::from_value(json!({
+            "region":{"id":region},"view":"iso","bounds":[3,3,7,7],"size":[96,96],
+        })).unwrap();
+        let preview = editor.scepter_preview.render(editor.documents.project.clone(), 0, &request).unwrap();
+        assert_eq!(preview["ready"], true);
+        assert!(preview["png_base64"].as_str().is_some_and(|png| png.len() > 64));
+
+        ctx.ui.set_focus(ui.get_widget("DockAuthoringEditor").unwrap().id());
+        assert!(editor.server_ctx.docks.read().uses_dock_history(&ctx));
+        ctx.ui.clear_focus();
+        assert!(!editor.server_ctx.docks.read().uses_dock_history(&ctx));
+        ctx.ui.send(TheEvent::StateChanged(TheId::named("Undo"), TheWidgetState::Clicked));
+        ui.process_events(&mut ctx);
+        editor.update_ui(&mut ui, &mut ctx);
+        assert!(!editor.documents.project.procedural_materials.contains_key(&mat));
+        assert!(!editor.documents.project.regions[0].map.geometry_objects.iter().any(|object| object.id == tower));
+        assert_eq!(editor.server_ctx.docks.read().dock, "Authoring");
+    }
+
     #[test]
     #[ignore = "requires a native GPU"]
     fn scepter_gpu_road_preview_2d_and_3d() {

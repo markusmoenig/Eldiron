@@ -12,7 +12,7 @@ pub(super) fn point(p: [f32; 3]) -> Result<Vec3<f32>, String> {
     }
     Ok(Vec3::from(p))
 }
-fn name(s: &str) -> Result<(), String> {
+pub(super) fn name(s: &str) -> Result<(), String> {
     if s.is_empty() || s.len() > 256 {
         Err("Names must be 1..256 bytes".into())
     } else {
@@ -57,7 +57,7 @@ pub(super) fn tile(project: &Project, selector: &TileSelector) -> Result<Uuid, S
     }
     Ok(matches[0])
 }
-fn source(project: &Project, s: &Option<TileSelector>) -> Result<Option<PixelSource>, String> {
+pub(super) fn source(project: &Project, s: &Option<TileSelector>) -> Result<Option<PixelSource>, String> {
     s.as_ref()
         .map(|s| tile(project, s).map(PixelSource::TileId))
         .transpose()
@@ -78,7 +78,7 @@ fn fresh_id(project: &Project, id: &str) -> Result<Uuid, String> {
     }
     Ok(id)
 }
-fn polygon(
+pub(super) fn polygon(
     map: &mut Map,
     points: &[[f32; 2]],
     name: &str,
@@ -164,26 +164,10 @@ fn bounds(min: [f32; 3], max: [f32; 3]) -> Result<(Vec3<f32>, Vec3<f32>), String
     Ok((min, max))
 }
 fn geometry_create(project: &mut Project, c: &GeometryCreate) -> Result<Json, String> {
-    name(&c.name)?;
     let i = region_index(project, &c.region)?;
     let id = fresh_id(project, &c.id)?;
-    let (min, max) = bounds(c.min, c.max)?;
-    let material = source(project, &c.material)?;
-    let mut object = match c.shape.as_str() {
-        "box" | "floor" | "ceiling" => GeometryObject::box_from_bounds(&c.name, min, max),
-        "cylinder" => {
-            let segments = c.segments.unwrap_or(16);
-            if !(3..=128).contains(&segments) {
-                return Err("Cylinder segments must be 3..128".into());
-            }
-            GeometryObject::cylinder_from_bounds(&c.name, min, max, segments as usize, true)
-        }
-        _ => return Err("shape must be box, cylinder, floor or ceiling".into()),
-    };
+    let mut object = build_geometry(project, &c.name, &c.shape, c.min, c.max, c.segments, &c.material)?;
     object.id = id;
-    for face in &mut object.faces {
-        face.tile = material.clone();
-    }
     let faces = object
         .faces
         .iter()
@@ -192,6 +176,35 @@ fn geometry_create(project: &mut Project, c: &GeometryCreate) -> Result<Json, St
         .collect::<Vec<_>>();
     project.regions[i].map.geometry_objects.push(object);
     Ok(json!({"geometry":id,"faces":faces}))
+}
+
+pub(super) fn build_geometry(
+    project: &Project,
+    name_: &str,
+    shape: &str,
+    min: [f32; 3],
+    max: [f32; 3],
+    segments: Option<u32>,
+    material: &Option<TileSelector>,
+) -> Result<GeometryObject, String> {
+    name(name_)?;
+    let (min, max) = bounds(min, max)?;
+    let material = source(project, material)?;
+    let mut object = match shape {
+        "box" | "floor" | "ceiling" => GeometryObject::box_from_bounds(name_, min, max),
+        "cylinder" => {
+            let segments = segments.unwrap_or(16);
+            if !(3..=128).contains(&segments) {
+                return Err("Cylinder segments must be 3..128".into());
+            }
+            GeometryObject::cylinder_from_bounds(name_, min, max, segments as usize, true)
+        }
+        _ => return Err("shape must be box, cylinder, floor or ceiling".into()),
+    };
+    for face in &mut object.faces {
+        face.tile = material.clone();
+    }
+    Ok(object)
 }
 
 fn entity_place(project: &mut Project, c: &EntityPlace) -> Result<Json, String> {
@@ -404,19 +417,21 @@ pub(super) fn validate_targets(project: &Project, i: usize, t: &MapTargets) -> R
     Ok(())
 }
 fn transform_point(p: Vec3<f32>, c: &MapTransform, vector: bool) -> Vec3<f32> {
-    let pivot = if vector {
-        Vec3::zero()
-    } else {
-        Vec3::from(c.pivot)
-    };
-    let q = (p - pivot) * Vec3::from(c.scale);
-    let (s, cos) = c.rotation_y.to_radians().sin_cos();
+    transform_coordinates(p, c.translation, c.pivot, c.rotation_y, c.scale, vector)
+}
+fn transform_coordinates(
+    p: Vec3<f32>,
+    translation: [f32; 3],
+    pivot: [f32; 3],
+    rotation_y: f32,
+    scale: [f32; 3],
+    vector: bool,
+) -> Vec3<f32> {
+    let pivot = if vector { Vec3::zero() } else { Vec3::from(pivot) };
+    let q = (p - pivot) * Vec3::from(scale);
+    let (s, cos) = rotation_y.to_radians().sin_cos();
     Vec3::new(q.x * cos + q.z * s, q.y, -q.x * s + q.z * cos)
-        + if vector {
-            Vec3::zero()
-        } else {
-            pivot + Vec3::from(c.translation)
-        }
+        + if vector { Vec3::zero() } else { pivot + Vec3::from(translation) }
 }
 fn transform_cell(cell: [i32; 2], c: &MapTransform) -> Result<[i32; 2], String> {
     if (c.scale[0] - 1.).abs() > 0.0001
@@ -473,14 +488,26 @@ fn remap_cell_overrides(properties: &mut ValueContainer, c: &MapTransform) -> Re
 }
 
 fn transform_object(object: &mut GeometryObject, c: &MapTransform) {
+    transform_geometry(object, c.translation, c.pivot, c.rotation_y, c.scale);
+}
+pub(super) fn transform_geometry(
+    object: &mut GeometryObject,
+    translation: [f32; 3],
+    pivot: [f32; 3],
+    rotation_y: f32,
+    scale: [f32; 3],
+) {
     for col in 0..4 {
-        let p = transform_point(
+        let p = transform_coordinates(
             Vec3::new(
                 object.transform[col][0],
                 object.transform[col][1],
                 object.transform[col][2],
             ),
-            c,
+            translation,
+            pivot,
+            rotation_y,
+            scale,
             col != 3,
         );
         for axis in 0..3 {
@@ -488,13 +515,13 @@ fn transform_object(object: &mut GeometryObject, c: &MapTransform) {
         }
     }
 }
-fn transform(project: &mut Project, c: &MapTransform, copy: bool) -> Result<Json, String> {
-    let i = region_index(project, &c.region)?;
-    validate_targets(project, i, &c.targets)?;
-    point(c.translation)?;
-    point(c.pivot)?;
-    if !c.rotation_y.is_finite()
-        || c.scale
+pub(super) fn validate_transform(
+    translation: [f32; 3], pivot: [f32; 3], rotation_y: f32, scale: [f32; 3],
+) -> Result<(), String> {
+    point(translation)?;
+    point(pivot)?;
+    if !rotation_y.is_finite()
+        || scale
             .iter()
             .any(|v| !v.is_finite() || !(0.001..=1024.).contains(v))
     {
@@ -502,6 +529,12 @@ fn transform(project: &mut Project, c: &MapTransform, copy: bool) -> Result<Json
             "Transform scale must be 0.001..1024; rotation is degrees around world Y".into(),
         );
     }
+    Ok(())
+}
+fn transform(project: &mut Project, c: &MapTransform, copy: bool) -> Result<Json, String> {
+    let i = region_index(project, &c.region)?;
+    validate_targets(project, i, &c.targets)?;
+    validate_transform(c.translation, c.pivot, c.rotation_y, c.scale)?;
 
     let mut result = MapTargets::default();
     let mut binding_copies = vec![];

@@ -6,13 +6,16 @@ use std::{
 // Catalog entries include substantial service metadata beyond the picker fields.
 // This bound is separate from credentials, error responses and turn output.
 const MAX_MODEL_CATALOG: usize = 16 * 1024 * 1024;
+const MAX_STREAM_EVENT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RETAINED_STREAM_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RETAINED_STREAM_ITEMS: usize = 1024;
 
-pub(super) struct ChatGptProvider {
+pub struct ResponsesClient {
     pub(super) manager: Manager,
     pub(super) account: Uuid,
     pub(super) model: String,
 }
-impl Provider for ChatGptProvider {
+impl Provider for ResponsesClient {
     fn complete(&self, instructions: &str, context: &Json) -> Result<Json, String> {
         let started = Instant::now();
         let token = self
@@ -32,6 +35,52 @@ impl Provider for ChatGptProvider {
         )
     }
 }
+
+pub struct ResponsesOutput {
+    pub items: Vec<Json>,
+    pub text: String,
+}
+
+impl ResponsesClient {
+    pub fn respond(
+        &self,
+        instructions: &str,
+        input: &[Json],
+        tools: &[Json],
+        timeout: Duration,
+    ) -> Result<ResponsesOutput, String> {
+        let started = Instant::now();
+        let body = json!({
+            "model": self.model,
+            "instructions": instructions,
+            "input": input,
+            "tools": tools,
+            "include": ["reasoning.encrypted_content"],
+            "store": false,
+            "stream": true,
+        })
+        .to_string();
+        if body.len() > 8 * 1024 * 1024 {
+            return Err("ChatGPT context exceeds the request limit. Try a smaller task.".into());
+        }
+        let token = self
+            .manager
+            .access_token(self.account, timeout.min(Duration::from_secs(10)))?;
+        let remaining = timeout
+            .checked_sub(started.elapsed())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or("Timed out waiting for ChatGPT's reply.")?;
+        let items = send_response(
+            &format!("{RESOURCE}/responses"),
+            &token,
+            &body,
+            remaining,
+        )?;
+        let text = output_text(&items)?;
+        Ok(ResponsesOutput { items, text })
+    }
+}
+
 fn request(
     endpoint: &str,
     token: &str,
@@ -50,12 +99,22 @@ fn request(
     if body.len() > 64 * 1024 {
         return Err("ChatGPT context exceeds the request limit.".into());
     }
+    let items = send_response(endpoint, token, &body, timeout)?;
+    parse_terminal_output(&items)
+}
+
+fn send_response(
+    endpoint: &str,
+    token: &str,
+    body: &str,
+    timeout: Duration,
+) -> Result<Vec<Json>, String> {
     let response = agent(timeout)
         .post(endpoint)
         .set("Authorization", &format!("Bearer {token}"))
         .set("Content-Type", "application/json")
         .set("Accept", "text/event-stream")
-        .send_string(&body)
+        .send_string(body)
         .map_err(|error| inference_http_error(error, token))?;
     parse_stream(response.into_reader())
 }
@@ -157,75 +216,92 @@ fn parse_models(data: &Json) -> Result<Vec<ModelInfo>, String> {
         Ok(models)
     }
 }
-fn parse_stream(reader: impl Read) -> Result<Json, String> {
-    const LIMIT: usize = 512 * 1024;
-    let mut reader = BufReader::new(reader.take((LIMIT + 1) as u64));
-    let mut bytes = 0;
-    let mut data = String::new();
-    let mut finished_items = std::collections::BTreeMap::<u64, String>::new();
+fn parse_stream(reader: impl Read) -> Result<Vec<Json>, String> {
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
+    let mut data = Vec::new();
+    let mut remaining = MAX_STREAM_EVENT_BYTES;
+    let mut finished_items = std::collections::BTreeMap::new();
+    let mut retained_bytes = 0;
+    // The stream can repeat the same content in deltas and terminal records.
+    // Bound individual events and retained output. The HTTP request timeout
+    // bounds the stream's lifetime.
     loop {
-        let mut line = String::new();
+        line.clear();
         let n = reader
-            .read_line(&mut line)
-            .map_err(|_| "ChatGPT response stream was interrupted.")?;
-        bytes += n;
-        if bytes > LIMIT {
-            return Err("ChatGPT response stream exceeded the size limit.".into());
+            .by_ref()
+            .take((remaining + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::TimedOut {
+                    "Timed out waiting for ChatGPT's reply."
+                } else {
+                    "ChatGPT response stream was interrupted."
+                }
+            })?;
+        if n > remaining {
+            return Err(format!(
+                "A ChatGPT stream event exceeded Creator's {} MiB event limit.",
+                MAX_STREAM_EVENT_BYTES / (1024 * 1024)
+            ));
         }
         if n == 0 {
             return Err("ChatGPT stream ended without completed inference.".into());
         }
-        let line = line.trim_end_matches(['\r', '\n']);
-        if let Some(value) = line.strip_prefix("data:") {
+        remaining -= n;
+        let field = line.strip_suffix(b"\n").unwrap_or(&line);
+        let field = field.strip_suffix(b"\r").unwrap_or(field);
+        if let Some(value) = field.strip_prefix(b"data:") {
             if !data.is_empty() {
-                data.push('\n');
+                data.push(b'\n');
             }
-            data.push_str(value.trim_start());
+            data.extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
         }
-        if !line.is_empty() {
+        if !field.is_empty() {
             continue;
         }
+        remaining = MAX_STREAM_EVENT_BYTES;
         if data.is_empty() {
             continue;
         }
-        let event: Json =
-            serde_json::from_str(&data).map_err(|_| "Invalid ChatGPT stream event.")?;
+        let event_bytes = data.len();
+        let mut event: Json =
+            serde_json::from_slice(&data).map_err(|_| "Invalid ChatGPT stream event.")?;
         data.clear();
         match event["type"].as_str() {
             Some("response.completed") => {
-                let response = &event["response"];
+                let response = &mut event["response"];
                 if response["status"] != "completed" {
                     return Err("ChatGPT inference did not complete.".into());
                 }
-                let mut text = output_text(
-                    response["output"]
-                        .as_array()
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]),
-                )?;
-                // store:false can leave the final response output empty. Its
-                // completed message items were already delivered in the stream.
-                // They stay buffered until this successful terminal event.
-                if text.is_empty() {
-                    text = finished_items.values().cloned().collect();
+                if let Json::Array(items) = response["output"].take()
+                    && !items.is_empty()
+                {
+                    return Ok(items);
                 }
-                if text.len() > 8000 {
-                    return Err("ChatGPT reply exceeded the size limit.".into());
-                }
-                return serde_json::from_str(&text)
-                    .map_err(|_| "ChatGPT did not return the required JSON object.".into());
+                // Unstored responses can end with no output in the terminal
+                // event. The completed items are still available in the stream.
+                return Ok(finished_items.into_values().map(|(item, _)| item).collect());
             }
             Some("response.output_item.done") => {
-                let text = output_text(std::slice::from_ref(&event["item"]))?;
-                if !text.is_empty() {
-                    let index = event["output_index"]
-                        .as_u64()
-                        .ok_or("ChatGPT output item has no index.")?;
-                    finished_items.insert(index, text);
-                    if finished_items.values().map(String::len).sum::<usize>() > 8000 {
-                        return Err("ChatGPT reply exceeded the size limit.".into());
-                    }
+                let index = event["output_index"]
+                    .as_u64()
+                    .ok_or("ChatGPT output item has no index.")?;
+                let previous = finished_items.get(&index);
+                retained_bytes = retained_bytes - previous.map_or(0, |(_, size)| *size) + event_bytes;
+                if retained_bytes > MAX_RETAINED_STREAM_BYTES {
+                    return Err(format!(
+                        "ChatGPT's completed items exceeded Creator's {} MiB reply limit.",
+                        MAX_RETAINED_STREAM_BYTES / (1024 * 1024)
+                    ));
                 }
+                if previous.is_none() && finished_items.len() >= MAX_RETAINED_STREAM_ITEMS {
+                    return Err(format!(
+                        "ChatGPT returned more than {} completed items in one reply.",
+                        MAX_RETAINED_STREAM_ITEMS
+                    ));
+                }
+                finished_items.insert(index, (event["item"].take(), event_bytes));
             }
             Some("response.failed" | "response.incomplete" | "error") => {
                 let code = event["response"]["error"]["code"]
@@ -247,6 +323,16 @@ fn parse_stream(reader: impl Read) -> Result<Json, String> {
         }
     }
 }
+
+fn parse_terminal_output(items: &[Json]) -> Result<Json, String> {
+    let text = output_text(items)?;
+    if text.len() > 8000 {
+        return Err("ChatGPT reply exceeded the size limit.".into());
+    }
+    serde_json::from_str(&text)
+        .map_err(|_| "ChatGPT did not return the required JSON object.".into())
+}
+
 fn output_text(items: &[Json]) -> Result<String, String> {
     let mut text = String::new();
     for item in items {
@@ -288,7 +374,7 @@ pub(super) mod test_support {
         )
     }
     pub fn stream(data: &[u8]) -> Result<Json, String> {
-        parse_stream(data)
+        parse_terminal_output(&parse_stream(data)?)
     }
     pub fn diagnostic_message(status: u16, data: &Json, token: &str) -> String {
         diagnostic(status, Some(data), Some("req_test"), token)
@@ -302,4 +388,76 @@ pub(super) mod test_support {
     pub fn models(data: &Json) -> Result<Vec<ModelInfo>, String> {
         parse_models(data)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn response_without_stored_output_replays_reasoning_and_tool_calls_in_order() {
+    let reasoning = json!({"type": "reasoning", "id": "rs_1", "encrypted_content": "encrypted"});
+    let call = json!({"type": "function_call", "call_id": "call_1", "namespace": "scepter", "name": "command", "arguments": "{}"});
+    let event = |index, item: &Json| {
+        format!(
+            "data: {}\r\n\r\n",
+            json!({"type": "response.output_item.done", "output_index": index, "item": item})
+        )
+    };
+    let stream = format!(
+        "{}{}data: {{\"type\":\"response.completed\",\"response\":{{\"status\":\"completed\",\"output\":[]}}}}\r\n\r\n",
+        event(1, &call),
+        event(0, &reasoning)
+    );
+    assert_eq!(parse_stream(stream.as_bytes()).unwrap(), [reasoning, call]);
+}
+
+#[cfg(test)]
+#[test]
+fn large_creator_stream_keeps_the_completed_tool_call() {
+    let call = json!({
+        "type": "function_call",
+        "call_id": "call_windmill",
+        "namespace": "scepter",
+        "name": "command",
+        "arguments": r#"{"command":"sector.lookup","params_json":"{\"label\":\"Windmill\"}"}"#,
+    });
+    let delta = format!(
+        "event: response.function_call_arguments.delta\ndata: {}\n\n",
+        json!({"type":"response.function_call_arguments.delta","delta":"some arguments"})
+    );
+    let mut stream = delta.repeat(1 + (512 * 1024) / delta.len());
+    stream.push_str(&format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"type":"response.output_item.done","output_index":0,"item":call}),
+        json!({
+            "type":"response.completed",
+            "response":{"status":"completed","instructions":"x".repeat(600_000),"output":[]}
+        })
+    ));
+    assert_eq!(parse_stream(stream.as_bytes()).unwrap(), [call]);
+}
+
+#[cfg(test)]
+#[test]
+fn oversized_stream_event_is_rejected_before_reading_an_unbounded_line() {
+    let reader = b"data: "
+        .as_slice()
+        .chain(std::io::repeat(b'x'));
+    let error = parse_stream(reader).unwrap_err();
+    assert!(error.contains("8 MiB event limit"), "{error}");
+}
+
+#[cfg(test)]
+#[test]
+fn retained_stream_item_count_is_bounded() {
+    let mut stream = String::new();
+    for index in 0..=MAX_RETAINED_STREAM_ITEMS {
+        use std::fmt::Write;
+        writeln!(
+            stream,
+            "data: {}\n",
+            json!({"type":"response.output_item.done","output_index":index,"item":{"type":"reasoning"}})
+        )
+        .unwrap();
+    }
+    let error = parse_stream(stream.as_bytes()).unwrap_err();
+    assert!(error.contains("1024 completed items"), "{error}");
 }

@@ -1,3 +1,4 @@
+use crate::authoring::*;
 use crate::world::*;
 use serde::{Deserialize, Serialize};
 
@@ -188,6 +189,18 @@ pub struct RegionSummary {
     pub include_ascii: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectorLookup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<RegionRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -259,6 +272,10 @@ pub struct TilesetGridDetect {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TilesetListUnimported {
     pub tileset: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -491,10 +508,79 @@ pub struct MaterialValidate {
     pub bundle: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectObjectKind {
+    Region,
+    Character,
+    Item,
+    Screen,
+    Avatar,
+    Tileset,
+    Asset,
+    Prefab,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectObjects {
+    #[serde(default)]
+    pub kind: Option<ProjectObjectKind>,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectObjectRef {
+    pub kind: ProjectObjectKind,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectObjectCreate {
+    pub kind: ProjectObjectKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectObjectRename {
+    pub target: ProjectObjectRef,
+    pub name: String,
+}
+
 /// Typed Scepter commands. The serialized command names are the stable protocol names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", content = "params")]
 pub enum ScepterCommand {
+    #[serde(rename = "graph.owners")]
+    GraphOwners,
+    #[serde(rename = "graph.get")]
+    GraphGet(GraphTarget),
+    #[serde(rename = "graph.open")]
+    GraphOpen(GraphTarget),
+    #[serde(rename = "graph.duplicate_branch")]
+    GraphDuplicateBranch(GraphTarget),
+    #[serde(rename = "graph.add_node")]
+    GraphAddNode(GraphAddNode),
+    #[serde(rename = "graph.edit")]
+    GraphEdit(GraphEdit),
+    #[serde(rename = "graph.undo")]
+    GraphUndo(GraphTarget),
+    #[serde(rename = "graph.redo")]
+    GraphRedo(GraphTarget),
+    #[serde(rename = "map.get")]
+    MapGet(ProjectObjectRef),
+    #[serde(rename = "map.select")]
+    MapSelect(MapSelection),
+    #[serde(rename = "screen.edit")]
+    ScreenEdit(ScreenEdit),
+    #[serde(rename = "prefab.edit")]
+    PrefabEdit(PrefabEdit),
+    #[serde(rename = "prefab.graph.get")]
+    PrefabGraphGet(PrefabGraphTarget),
+    #[serde(rename = "prefab.graph.edit")]
+    PrefabGraphEdit(PrefabGraphEdit),
     #[serde(rename = "editor.context")]
     EditorContext,
     #[serde(rename = "editor.select")]
@@ -531,6 +617,18 @@ pub enum ScepterCommand {
     ScepterDescribeCommand { name: String },
     #[serde(rename = "project.describe")]
     ProjectDescribe,
+    #[serde(rename = "project.objects")]
+    ProjectObjects(ProjectObjects),
+    #[serde(rename = "project.read_object")]
+    ProjectReadObject(ProjectObjectRef),
+    #[serde(rename = "project.select_object")]
+    ProjectSelectObject(ProjectObjectRef),
+    #[serde(rename = "project.create_object")]
+    ProjectCreateObject(ProjectObjectCreate),
+    #[serde(rename = "project.rename_object")]
+    ProjectRenameObject(ProjectObjectRename),
+    #[serde(rename = "project.remove_object")]
+    ProjectRemoveObject(ProjectObjectRef),
     #[serde(rename = "project.save")]
     ProjectSave,
     #[serde(rename = "project.undo")]
@@ -543,6 +641,8 @@ pub enum ScepterCommand {
     RegionSnapshot(RegionSnapshot),
     #[serde(rename = "region.summary")]
     RegionSummary(RegionSummary),
+    #[serde(rename = "sector.lookup")]
+    SectorLookup(SectorLookup),
     #[serde(rename = "region.render_preview")]
     RegionRenderPreview(RegionRenderPreview),
     #[serde(rename = "region.paint_rect")]
@@ -606,6 +706,20 @@ pub enum ScepterCommand {
 impl ScepterCommand {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::GraphOwners => "graph.owners",
+            Self::GraphGet(_) => "graph.get",
+            Self::GraphOpen(_) => "graph.open",
+            Self::GraphDuplicateBranch(_) => "graph.duplicate_branch",
+            Self::GraphAddNode(_) => "graph.add_node",
+            Self::GraphEdit(_) => "graph.edit",
+            Self::GraphUndo(_) => "graph.undo",
+            Self::GraphRedo(_) => "graph.redo",
+            Self::MapGet(_) => "map.get",
+            Self::MapSelect(_) => "map.select",
+            Self::ScreenEdit(_) => "screen.edit",
+            Self::PrefabEdit(_) => "prefab.edit",
+            Self::PrefabGraphGet(_) => "prefab.graph.get",
+            Self::PrefabGraphEdit(_) => "prefab.graph.edit",
             Self::EditorContext => "editor.context",
             Self::EditorSelect(_) => "editor.select",
             Self::EditorFocus(_) => "editor.focus",
@@ -624,12 +738,19 @@ impl ScepterCommand {
             Self::ScepterListCommands => "scepter.list_commands",
             Self::ScepterDescribeCommand { .. } => "scepter.describe_command",
             Self::ProjectDescribe => "project.describe",
+            Self::ProjectObjects(_) => "project.objects",
+            Self::ProjectReadObject(_) => "project.read_object",
+            Self::ProjectSelectObject(_) => "project.select_object",
+            Self::ProjectCreateObject(_) => "project.create_object",
+            Self::ProjectRenameObject(_) => "project.rename_object",
+            Self::ProjectRemoveObject(_) => "project.remove_object",
             Self::ProjectSave => "project.save",
             Self::ProjectUndo => "project.undo",
             Self::ProjectRedo => "project.redo",
             Self::RegionList => "region.list",
             Self::RegionSnapshot(_) => "region.snapshot",
             Self::RegionSummary(_) => "region.summary",
+            Self::SectorLookup(_) => "sector.lookup",
             Self::RegionRenderPreview(_) => "region.render_preview",
             Self::RegionPaintRect(_) => "region.paint_rect",
             Self::RegionPaintOutline(_) => "region.paint_outline",
@@ -669,15 +790,36 @@ impl ScepterCommand {
             self,
             Self::Transaction(Transaction { dry_run: false, .. })
                 | Self::ProjectSave
+                | Self::ProjectSelectObject(_)
+                | Self::ProjectCreateObject(_)
+                | Self::ProjectRenameObject(_)
+                | Self::ProjectRemoveObject(_)
                 | Self::ProjectUndo
                 | Self::ProjectRedo
                 | Self::RegionPaintRect(_)
+                | Self::RegionPaintOutline(_)
                 | Self::RegionPaintCells(_)
+                | Self::TileCreateFromRgba(_)
+                | Self::TileSetMeta(_)
+                | Self::TilesetImportTile(_)
+                | Self::TilesetImportAnim(_)
+                | Self::TilesetImportMulti(_)
+                | Self::TilesetImportBatch(_)
                 | Self::ScriptPatch(_)
                 | Self::AttributesPatch(_)
                 | Self::ActionRun(_)
                 | Self::ActionRunScript(_)
                 | Self::ToolSelect(_)
+                | Self::GraphOpen(_)
+                | Self::GraphDuplicateBranch(_)
+                | Self::GraphAddNode(_)
+                | Self::GraphEdit(_)
+                | Self::GraphUndo(_)
+                | Self::GraphRedo(_)
+                | Self::MapSelect(_)
+                | Self::ScreenEdit(_)
+                | Self::PrefabEdit(_)
+                | Self::PrefabGraphEdit(_)
                 | Self::EditorSelect(_)
                 | Self::EditorFocus(_)
                 | Self::RegionCreateSector(_)
@@ -691,6 +833,20 @@ pub fn creator_implements(name: &str) -> bool {
     matches!(
         name,
         "editor.context"
+            | "map.get"
+            | "map.select"
+            | "screen.edit"
+            | "prefab.edit"
+            | "prefab.graph.get"
+            | "prefab.graph.edit"
+            | "graph.owners"
+            | "graph.get"
+            | "graph.open"
+            | "graph.duplicate_branch"
+            | "graph.add_node"
+            | "graph.edit"
+            | "graph.undo"
+            | "graph.redo"
             | "editor.select"
             | "editor.focus"
             | "project.changes"
@@ -703,6 +859,12 @@ pub fn creator_implements(name: &str) -> bool {
             | "scepter.list_commands"
             | "scepter.describe_command"
             | "project.describe"
+            | "project.objects"
+            | "project.read_object"
+            | "project.select_object"
+            | "project.create_object"
+            | "project.rename_object"
+            | "project.remove_object"
             | "project.save"
             | "project.undo"
             | "project.redo"
@@ -711,10 +873,23 @@ pub fn creator_implements(name: &str) -> bool {
             | "region.list"
             | "region.snapshot"
             | "region.summary"
+            | "sector.lookup"
             | "region.render_preview"
             | "region.paint_rect"
+            | "region.paint_outline"
             | "region.paint_cells"
             | "tile.list"
+            | "tile.contact_sheet"
+            | "tile.create_from_rgba"
+            | "tile.set_meta"
+            | "tileset.list"
+            | "tileset.inspect"
+            | "tileset.grid_detect"
+            | "tileset.list_unimported"
+            | "tileset.import_tile"
+            | "tileset.import_anim"
+            | "tileset.import_multi"
+            | "tileset.import_batch"
             | "script.get"
             | "script.patch"
             | "script.validate"

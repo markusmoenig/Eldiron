@@ -236,10 +236,13 @@ impl TheTextAreaEdit {
             outer.width = (outer.width - width).max(0.);
         }
         let content = crate::theui::text_viewport::text_content_rect(outer, self.renderer.padding);
-        let wrap = self.readonly && self.word_wrap;
+        let wrap = self.word_wrap;
         let width = wrap.then_some((content.width - self.scrollbar_size as f32).max(1.));
         let options = || TextOptions {
-            family: "Source Code Pro",
+            family: match self.font_preference {
+                TheFontPreference::Default => "Roboto",
+                TheFontPreference::Code => "Source Code Pro",
+            },
             size: self.renderer.font_size,
             width,
             line_height: None,
@@ -356,6 +359,19 @@ impl TheTextAreaEdit {
             .and_then(|h| h.background())
         {
             p.list.rect(inner, 0., rgba(color.to_u8_array()));
+        }
+        if !self.placeholder.is_empty()
+            && self.state.is_empty()
+            && !self.native.view.editor.is_composing()
+        {
+            p.label(
+                crate::theui::text_viewport::text_content_rect(inner, self.renderer.padding),
+                &self.placeholder,
+                self.renderer.font_size,
+                *p.theme.color(TextEditLineNumberColor),
+                TheHorizontalAlign::Left,
+                TheVerticalAlign::Top,
+            );
         }
         self.native.view.paint_decorated(
             p.text,

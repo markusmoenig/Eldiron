@@ -218,6 +218,21 @@ pub fn definitions() -> GraphDefinitions {
     }
     defs
 }
+// An imported legacy asset must expose the same node, row and port IDs
+// before and after opening it in Creator.
+fn stabilize_imported_node(node: &mut GraphNode) {
+    for row in &mut node.rows {
+        if let Some(key) = &row.key {
+            row.id = Uuid::new_v5(&node.id, key.as_bytes());
+        }
+    }
+    for port in &mut node.ports {
+        if let Some(key) = &port.key {
+            port.id = Uuid::new_v5(&node.id, format!("port/{key}").as_bytes());
+        }
+    }
+}
+
 impl PrefabGraphs {
     pub fn import(asset: &BlockPropAsset) -> Self {
         let defs = definitions();
@@ -229,6 +244,7 @@ impl PrefabGraphs {
                     let mut graph = GraphDocument::default();
                     let mut root = defs.node("prefab_part").unwrap().instantiate([0., 0.]);
                     root.id = part.id;
+                    stabilize_imported_node(&mut root);
                     set(
                         &mut root,
                         "name",
@@ -238,6 +254,8 @@ impl PrefabGraphs {
                         .node("prefab_transform")
                         .unwrap()
                         .instantiate([280., 0.]);
+                    transform.id = Uuid::new_v5(&part.id, b"prefab_transform");
+                    stabilize_imported_node(&mut transform);
                     for (key, val) in ["pivot_x", "pivot_y", "pivot_z"]
                         .into_iter()
                         .zip(part.pivot)
@@ -255,6 +273,7 @@ impl PrefabGraphs {
                     }) {
                         let mut door = defs.node("prefab_door").unwrap().instantiate([560., 0.]);
                         door.id = component.id;
+                        stabilize_imported_node(&mut door);
                         set(
                             &mut door,
                             "motion",
@@ -286,6 +305,9 @@ impl PrefabGraphs {
                         }
                         connect(&mut graph, &transform, &door);
                         graph.nodes.push(door);
+                    }
+                    for wire in &mut graph.connections {
+                        wire.id = Uuid::new_v5(&wire.from, wire.to.as_bytes());
                     }
                     PrefabBranch {
                         part_id: part.id,

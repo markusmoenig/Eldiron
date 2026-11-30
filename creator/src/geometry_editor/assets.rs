@@ -68,16 +68,30 @@ fn template(document: &Document) -> Result<Vec<Control>, String> {
     Ok(controls)
 }
 pub(super) fn portable(project: &Project, source: &str) -> Result<String, String> {
+    document_text(&portable_document(project, source, |asset| Ok(asset))?)
+}
+
+pub(super) fn portable_document(
+    project: &Project,
+    source: &str,
+    snapshot_material: impl Fn(denrim_materials::integration::EditableMaterialAsset)
+        -> Result<denrim_materials::integration::EditableMaterialAsset, String>,
+) -> Result<Document, String> {
     let doc = Document::parse(source).map_err(|e| e.to_string())?;
     let mut doc = shared::appearance_assets::resolve_dependencies(project, &doc)?;
-    fn embed(doc: &mut Document, project: &Project) -> Result<(), String> {
+    fn embed(
+        doc: &mut Document,
+        project: &Project,
+        snapshot_material: &impl Fn(denrim_materials::integration::EditableMaterialAsset)
+            -> Result<denrim_materials::integration::EditableMaterialAsset, String>,
+    ) -> Result<(), String> {
         for tile in doc.rows.iter_mut().flat_map(|r| &mut r.tiles) {
             match &mut tile.op {
                 Operation::Asset { document, .. }
                 | Operation::Group { document, .. }
                 | Operation::Input {
                     preview: document, ..
-                } => embed(document, project)?,
+                } => embed(document, project, snapshot_material)?,
                 Operation::Texture {
                     source,
                     bundle,
@@ -90,7 +104,7 @@ pub(super) fn portable(project: &Project, source: &str) -> Result<String, String
                         size: *size,
                     };
                     *bundle = Some(
-                        textures::asset(&spec, &project.palette, Some(project))?
+                        snapshot_material(textures::asset(&spec, &project.palette, Some(project))?)?
                             .save()
                             .map_err(|e| e.to_string())?,
                     );
@@ -100,7 +114,11 @@ pub(super) fn portable(project: &Project, source: &str) -> Result<String, String
         }
         Ok(())
     }
-    embed(&mut doc, project)?;
+    embed(&mut doc, project, &snapshot_material)?;
+    Ok(doc)
+}
+
+pub(super) fn document_text(doc: &Document) -> Result<String, String> {
     let text = doc.save().map_err(|e| e.to_string())?;
     if text.len() > 4 * 1024 * 1024 {
         return Err("The portable model exceeds 4 MB; reduce embedded image resolution or frame count before exporting".into());
@@ -108,6 +126,44 @@ pub(super) fn portable(project: &Project, source: &str) -> Result<String, String
     Ok(text)
 }
 impl GeometryEditor {
+    pub(super) fn install_new_recipe(
+        &mut self,
+        mut document: Document,
+        project: &mut Project,
+        ctx: &mut TheContext,
+        creator_history: &CreatorHistory,
+    ) -> Result<(), String> {
+        let id = Uuid::new_v4();
+        document.id = id.to_string();
+        let text = document_text(&document)?;
+        // In isometric projects the imported mesh can acquire a tile and bake
+        // automatically. Undo restores the project before any of those exist.
+        let before = Box::new(project.clone());
+        project.procedural_appearances.insert(id, text);
+        creator_history.write().add_undo(
+            ProjectUndoAtom::ProjectEdit(
+                "Import MZ Mesh".into(),
+                before,
+                Box::new(project.clone()),
+            ),
+            ctx,
+        );
+        self.selected = Some(id);
+        self.iso_output = None;
+        self.group_path.clear();
+        self.key = None;
+        self.scene = Default::default();
+        self.inspector = Default::default();
+        self.selected_operation = None;
+        self.selected_source = None;
+        self.preview_selected = false;
+        ctx.ui.send(TheEvent::Custom(
+            TheId::named("Procedural Tiles Restored"),
+            TheValue::Empty,
+        ));
+        Ok(())
+    }
+
     pub(super) fn asset_actions(
         &mut self,
         event: &TheEvent,

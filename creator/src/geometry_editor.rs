@@ -12,6 +12,7 @@ mod groups;
 mod interaction;
 mod layout;
 mod recipe_browser;
+mod recipe_text;
 pub use layout::{is_visible, main_canvas, sync_workspace};
 mod effects;
 mod presentation;
@@ -127,7 +128,7 @@ pub fn workspace(material: TheCanvas) -> TheCanvas {
     row.add_widget(Box::new(info));
     let mut edit = TheTraybarButton::new(TheId::named("MZ Edit Selected Mesh"));
     edit.set_text("Edit mesh".into());
-    edit.set_status_text("Open the selected mesh recipe in the full editor");
+    edit.set_status_text("Open the full mesh editor");
     row.add_widget(Box::new(edit));
     let mut create = TheTraybarButton::new(TheId::named("MZ New Box"));
     create.set_text("New mesh".into());
@@ -748,14 +749,12 @@ impl GeometryEditor {
             TheEvent::StateChanged(id, TheWidgetState::Clicked)
                 if id.name == "MZ Edit Selected Mesh" =>
             {
-                if self.selected.is_some() {
-                    self.active = true;
-                    if self.document.is_none() && self.iso_output.is_none() {
-                        self.open_in_rig = true;
-                    }
-                    self.key = None;
-                    Self::mode(ui, ctx, 1);
-                }
+                self.active = true;
+                self.open_in_rig = self.selected.is_some()
+                    && self.document.is_none()
+                    && self.iso_output.is_none();
+                self.key = None;
+                Self::mode(ui, ctx, 1);
                 return true;
             }
             TheEvent::StateChanged(id, TheWidgetState::Clicked)
@@ -1107,6 +1106,25 @@ impl GeometryEditor {
                 };
                 for command in commands {
                     match command {
+                        MaterialEditorCommand::InspectRecipe => {
+                            if let Some(widget) = ui.get_widget(EDITOR)
+                                .and_then(|w| w.as_any().downcast_mut::<MaterialEditorWidget>())
+                            {
+                                widget.set_recipe(self.selected.and_then(|id| {
+                                    project.procedural_appearances.get(&id)
+                                }).map(|source| recipe_text::export(project, source)));
+                            }
+                        }
+                        MaterialEditorCommand::ApplyRecipe(text) => {
+                            self.finish_drag(project, ctx, false, creator_history);
+                            let result = recipe_text::import(project, &text).and_then(|document| {
+                                self.install_new_recipe(document, project, ctx, creator_history)
+                            });
+                            match result {
+                                Ok(()) => Self::status(ctx, "Imported MZ mesh."),
+                                Err(error) => Self::status(ctx, error),
+                            }
+                        }
                         MaterialEditorCommand::InspectOperation(operation) => {
                             self.finish_drag(project, ctx, false, creator_history);
                             if self.selected_operation.as_ref() != Some(&operation) {
@@ -1385,9 +1403,6 @@ impl GeometryEditor {
             if let Some(w) = ui.get_text("MZ Mesh Selection Name") {
                 w.set_text(label);
             }
-            if let Some(w) = ui.get_widget("MZ Edit Selected Mesh") {
-                w.set_disabled(self.selected.is_none());
-            }
         }
         let iso = project
             .get_map(&server.shared)
@@ -1426,6 +1441,7 @@ impl GeometryEditor {
                     .get_widget(EDITOR)
                     .and_then(|w| w.as_any().downcast_mut::<MaterialEditorWidget>())
                 {
+                    w.set_recipe(None);
                     w.set_view(MaterialEditorView {
                         geometry: true,
                         title: "Create a geometry asset above".into(),
@@ -1572,6 +1588,9 @@ impl GeometryEditor {
                         } else {
                             w.set_view(view);
                         }
+                        if w.showing_recipe() {
+                            w.set_recipe(Some(recipe_text::export(project, text)));
+                        }
                         if self.key.is_none() {
                             let operation = doc
                                 .rows
@@ -1660,6 +1679,7 @@ impl GeometryEditor {
                         .get_widget(EDITOR)
                         .and_then(|w| w.as_any().downcast_mut::<MaterialEditorWidget>())
                     {
+                        w.set_recipe(None);
                         w.set_view(MaterialEditorView {
                             geometry: true,
                             title: "Could not open geometry asset".into(),

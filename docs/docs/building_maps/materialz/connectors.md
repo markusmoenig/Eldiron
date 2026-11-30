@@ -52,12 +52,12 @@ A roof connector defines alignment, not an automatic roof-fitting rule for an en
 1. Open a mesh Group and add **Sources → Geometry → Connector** after the mesh construction.
 2. Set **Position X/Y/Z** in the mesh's local coordinates.
 3. Set its rotation so local **+Z** points out of the joining face.
-4. Select the **Tile** tab. In the operation's source text, enter its family key, such as `wall`, then click **Apply**.
+4. In the **Recipe** tab, click **Operation…**. Enter the connector's family key, such as `wall`, then click **Apply**.
 5. Publish bindings for every connector coordinate that depends on a variable dimension.
 
 ![Connector operations and their position/rotation properties.](/img/materialz/connector-editor.png)
 
-The Tile source editor edits only the connector family for this operation. Family keys are case-sensitive and accept 1–64 ASCII letters, digits, `_`, `-`, `.` or `/`.
+The operation source field sets the connector family. Family keys are case-sensitive and accept 1–64 ASCII letters, digits, `_`, `-`, `.` or `/`.
 
 Useful rotations for an untransformed connector are:
 

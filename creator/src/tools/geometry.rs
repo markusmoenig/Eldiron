@@ -903,7 +903,7 @@ fn sync_block_prop_surface_items(map: &mut Map, reference: &CreatorReference) {
     );
 }
 
-fn move_selected_geometry_vertices(map: &mut Map, delta: Vec3<f32>) -> bool {
+pub(crate) fn move_selected_geometry_vertices(map: &mut Map, delta: Vec3<f32>) -> bool {
     let selected_objects = map.selected_geometry_objects.clone();
     let mut changed = false;
     for object_id in selected_objects {
@@ -929,7 +929,7 @@ fn move_selected_geometry_vertices(map: &mut Map, delta: Vec3<f32>) -> bool {
     changed
 }
 
-fn move_selected_geometry_faces_along_normals(map: &mut Map, amount: f32) -> bool {
+pub(crate) fn move_selected_geometry_faces_along_normals(map: &mut Map, amount: f32) -> bool {
     if map.selected_geometry_faces.is_empty() {
         return false;
     }
@@ -985,7 +985,7 @@ fn move_selected_geometry_faces_along_normals(map: &mut Map, amount: f32) -> boo
     changed
 }
 
-fn apply_tile_to_selected_geometry_faces(map: &mut Map, source: PixelSource) -> bool {
+pub(crate) fn apply_tile_to_selected_geometry_faces(map: &mut Map, source: PixelSource) -> bool {
     if map.selected_geometry_faces.is_empty() && map.selected_geometry_objects.is_empty() {
         return false;
     }
@@ -1406,7 +1406,7 @@ fn normalize_geometry_faces_for_object(map: &mut Map, object_id: Uuid) -> bool {
     changed
 }
 
-fn normalize_selected_geometry_object_faces(map: &mut Map) -> bool {
+pub(crate) fn normalize_selected_geometry_object_faces(map: &mut Map) -> bool {
     let object_ids = map.selected_geometry_objects.clone();
     let mut changed = false;
     for object_id in object_ids {
@@ -1415,7 +1415,7 @@ fn normalize_selected_geometry_object_faces(map: &mut Map) -> bool {
     changed
 }
 
-fn delete_selected_geometry_faces(map: &mut Map) -> bool {
+pub(crate) fn delete_selected_geometry_faces(map: &mut Map) -> bool {
     if map.selected_geometry_faces.is_empty() {
         return false;
     }
@@ -1473,7 +1473,7 @@ fn delete_selected_geometry_faces(map: &mut Map) -> bool {
     changed
 }
 
-fn fill_selected_geometry_vertices(map: &mut Map) -> bool {
+pub(crate) fn fill_selected_geometry_vertices(map: &mut Map) -> bool {
     if map.selected_geometry_vertices.len() < 3 {
         return false;
     }
@@ -1635,7 +1635,7 @@ fn rebuild_geometry_object_after_vertex_merge(
     Some(old_to_new)
 }
 
-fn merge_selected_geometry_vertices(map: &mut Map) -> bool {
+pub(crate) fn merge_selected_geometry_vertices(map: &mut Map) -> bool {
     if map.selected_geometry_vertices.len() < 2 {
         return false;
     }
@@ -1819,7 +1819,7 @@ fn auto_merge_overlapping_selected_geometry_vertices(map: &mut Map, epsilon: f32
     changed
 }
 
-fn split_selected_geometry_edges(map: &mut Map) -> bool {
+pub(crate) fn split_selected_geometry_edges(map: &mut Map) -> bool {
     if map.selected_geometry_vertices.len() < 2 {
         return false;
     }
@@ -2184,7 +2184,7 @@ fn split_face_at_edge_midpoint(
     Some((first_face, second_face))
 }
 
-fn delete_selected_geometry_vertices(map: &mut Map) -> bool {
+pub(crate) fn delete_selected_geometry_vertices(map: &mut Map) -> bool {
     if map.selected_geometry_vertices.is_empty() {
         return false;
     }
@@ -2254,7 +2254,7 @@ fn delete_selected_geometry_vertices(map: &mut Map) -> bool {
     changed
 }
 
-fn sanitize_geometry_selection(map: &mut Map) {
+pub(crate) fn sanitize_geometry_selection(map: &mut Map) {
     let objects = map.geometry_objects.clone();
     map.selected_geometry_objects
         .retain(|object_id| objects.iter().any(|object| object.id == *object_id));

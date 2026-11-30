@@ -71,6 +71,9 @@ pub struct TheTextAreaEdit {
     last_mouse_down_time: Instant,
     readonly: bool,
     word_wrap: bool,
+    font_preference: TheFontPreference,
+    placeholder: String,
+    submit_action: Option<TheId>,
 
     // Cursor icon
     cursor_icon: Option<TheCursorIcon>,
@@ -134,6 +137,24 @@ impl TheWidget for TheTextAreaEdit {
             return None;
         }
         self.ensure_native_editor(ctx);
+        if !self.is_disabled
+            && !self.native.view.editor.is_composing()
+            && let crate::platform::InputEvent::Key {
+                physical: crate::platform::PhysicalKey::Enter,
+                pressed: true,
+                repeat,
+                ..
+            } = event
+            && self.submit_shortcut(ctx, *repeat)
+        {
+            return Some(crate::text_edit::EditorResponse {
+                input: crate::platform::InputResponse {
+                    consumed: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
         if !self.is_disabled {
             if let Some(response) = self.native_code_shortcut(event, ctx) {
                 self.apply_native_area_response(&response, ctx);
@@ -259,6 +280,9 @@ impl TheWidget for TheTextAreaEdit {
             last_mouse_down_time: Instant::now(),
             readonly: false,
             word_wrap: false,
+            font_preference: TheFontPreference::Code,
+            placeholder: String::new(),
+            submit_action: None,
 
             modifier_alt: false,
             modifier_ctrl: false,
@@ -905,6 +929,9 @@ impl TheWidget for TheTextAreaEdit {
                     if !self.readonly {
                         match key {
                             TheKeyCode::Return => {
+                                if self.submit_shortcut(ctx, false) {
+                                    return true;
+                                }
                                 self.state.insert_row();
                                 self.modified_since_last_tick = true;
                                 self.is_dirty = true;
@@ -1549,7 +1576,7 @@ impl TheWidget for TheTextAreaEdit {
             self.renderer.prepare_with_highlight_source(
                 &self.state.to_text(),
                 self.highlight_source.as_deref(),
-                TheFontPreference::Code,
+                self.font_preference.clone(),
                 &ctx.draw,
             );
 
@@ -1866,6 +1893,31 @@ impl TheWidget for TheTextAreaEdit {
             }
         }
 
+        if !self.placeholder.is_empty() && self.state.is_empty() && self.ln_area_dim.is_none() {
+            let (x, y, width, height) = self.dim.to_buffer_shrunk_utuple(&shrinker);
+            let (left, top, right, bottom) = self.renderer.padding;
+            let bounds = (
+                x + left as usize,
+                y + top as usize,
+                width.saturating_sub((left + right) as usize),
+                height.saturating_sub((top + bottom) as usize),
+            );
+            let stride = buffer.stride();
+            ctx.draw.text_rect_blend(
+                buffer.draw_target(),
+                &bounds,
+                stride,
+                &self.placeholder,
+                TheFontSettings {
+                    size: self.renderer.font_size,
+                    preference: self.font_preference.clone(),
+                },
+                style.theme().color(TextEditLineNumberColor),
+                TheHorizontalAlign::Left,
+                TheVerticalAlign::Top,
+            );
+        }
+
         self.modified_since_last_return =
             self.modified_since_last_return || self.modified_since_last_tick;
         self.modified_since_last_tick = false;
@@ -1886,6 +1938,10 @@ pub trait TheTextAreaEditTrait: TheWidget {
     fn set_text(&mut self, text: String);
     fn set_highlight_source(&mut self, source: Option<String>);
     fn set_font_size(&mut self, font_size: f32);
+    fn set_font_preference(&mut self, preference: TheFontPreference);
+    fn set_padding(&mut self, padding: (i32, i32, i32, i32));
+    fn set_placeholder(&mut self, placeholder: String);
+    fn set_submit_action(&mut self, action: TheId);
     fn set_embedded(&mut self, embedded: bool);
     fn set_continuous(&mut self, continuous: bool);
     fn as_code_editor(&mut self, code_type: &str, settings: TheCodeEditorSettings);
@@ -1938,6 +1994,23 @@ impl TheTextAreaEditTrait for TheTextAreaEdit {
         self.renderer.set_font_size(font_size);
         self.modified_since_last_tick = true;
         self.is_dirty = true;
+    }
+    fn set_font_preference(&mut self, preference: TheFontPreference) {
+        self.font_preference = preference;
+        self.modified_since_last_tick = true;
+        self.is_dirty = true;
+    }
+    fn set_padding(&mut self, (left, top, right, bottom): (i32, i32, i32, i32)) {
+        self.renderer.padding = (left.max(0), top.max(0), right.max(0), bottom.max(0));
+        self.modified_since_last_tick = true;
+        self.is_dirty = true;
+    }
+    fn set_placeholder(&mut self, placeholder: String) {
+        self.placeholder = placeholder;
+        self.is_dirty = true;
+    }
+    fn set_submit_action(&mut self, action: TheId) {
+        self.submit_action = Some(action);
     }
     fn set_embedded(&mut self, embedded: bool) {
         self.embedded = embedded;
@@ -2127,6 +2200,33 @@ impl TheTextAreaEditTrait for TheTextAreaEdit {
 }
 
 impl TheTextAreaEdit {
+    fn submit_shortcut(&self, ctx: &mut TheContext, repeat: bool) -> bool {
+        #[cfg(feature = "text")]
+        let modifiers = ctx.ui.input_modifiers;
+        #[cfg(not(feature = "text"))]
+        let modifiers = crate::platform::Modifiers {
+            shift: self.modifier_shift,
+            control: self.modifier_ctrl,
+            alt: self.modifier_alt,
+            super_key: self.modifier_logo,
+        };
+        let Some(action) = &self.submit_action else {
+            return false;
+        };
+        if self.readonly
+            || modifiers.alt
+            || modifiers.shift
+            || !(modifiers.control || modifiers.super_key)
+        {
+            return false;
+        }
+        if !repeat {
+            ctx.ui
+                .send(TheEvent::Custom(action.clone(), TheValue::Empty));
+        }
+        true
+    }
+
     fn emit_value_changed(&mut self, ctx: &mut TheContext) {
         ctx.ui.send_widget_value_changed(self.id(), self.value());
         self.modified_since_last_return = false;

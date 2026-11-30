@@ -105,7 +105,7 @@ impl ScepterLorebook {
                 "Use a local HTTP client on the same machine as desktop Creator. Open the project in Creator before making requests.",
                 "GET /scepter/project to read the open project, session, and revision.",
                 "POST {command, params} to /scepter/command with Content-Type: application/json. Use commands with implemented: true.",
-                "Read editor.context for the active region and selection. Use region.snapshot to read sector footprints and Authoring TOML, including description.",
+                "Read editor.context for the active region and selection. Use sector.lookup to find a sector by name, Authoring title, ID or selection and read its footprint and description.",
                 "Use project.preview_transaction for a staged preview and project.transaction to apply the same operations.",
                 "For mutations, pass request_id, session, and revision at the top level. On HTTP 409, reread the project and affected content before retrying.",
                 "On HTTP 202, poll GET /scepter/job?request_id=<request_id> until the job finishes.",
@@ -360,8 +360,53 @@ pub fn built_in_commands() -> Vec<ScepterCommandMeta> {
             "string",
         )])
         .capabilities(vec![ProjectRead]),
+        ScepterCommandMeta::new("graph.owners", "List editable Behavior and Entity Nodes owner keys and their project object names.")
+            .capabilities(vec![ProjectRead]),
+        ScepterCommandMeta::new("graph.get", "Read a graph and the node/event catalog available for its owner. Params: {owner,branch?}. The response lists branch, node, port and row IDs and the serialized control values accepted by graph.edit.")
+            .capabilities(vec![ProjectRead]),
+        ScepterCommandMeta::new("graph.open", "Open a graph or branch in Creator. Params: {owner,branch?}.")
+            .capabilities(vec![ToolSelect]),
+        ScepterCommandMeta::new("graph.duplicate_branch", "Duplicate a graph branch using Creator's graph copy and paste. Params: {owner,branch?}.")
+            .capabilities(vec![ProjectWrite]).undoable(),
+        ScepterCommandMeta::new("graph.add_node", "Add a catalog node with {target:{owner,branch?},definition,position:[x,y]}. Trigger definitions create their own branch. Opens the graph in Creator.")
+            .capabilities(vec![ProjectWrite]).undoable(),
+        ScepterCommandMeta::new("graph.edit", "Edit a graph with {target:{owner,branch?},edits:[...]}. Ops: move_node {node,position}, fold_node {node,folded}, remove_node {node}, set_value {node,row,value} (use row UUID or key and the tagged value from graph.get), connect {from,to} (port UUIDs), disconnect {connection}, set_branch_enabled {enabled}, tidy_branch, remove_branch. One normal graph undo step for a changed batch.")
+            .capabilities(vec![ProjectWrite]).undoable(),
+        ScepterCommandMeta::new("graph.undo", "Undo on the graph's normal Creator history. Params: {owner,branch?}.")
+            .capabilities(vec![ProjectWrite]),
+        ScepterCommandMeta::new("graph.redo", "Redo on the graph's normal Creator history. Params: {owner,branch?}.")
+            .capabilities(vec![ProjectWrite]),
+        ScepterCommandMeta::new("map.get", "Read the editable map of a screen or prefab. Params: {kind:'screen'|'prefab',id}. Includes screen settings and widget IDs, or prefab geometry IDs and part ownership.")
+            .capabilities(vec![ProjectRead]),
+        ScepterCommandMeta::new("map.select", "Open a screen or prefab and select its map elements for normal Creator tools and actions. Params: {target:{kind,id},sectors?,vertices?,linedefs?,geometry?,faces?,geometry_vertices?,edges?}. For 3D entries use [object UUID,index] pairs or [object UUID,vertex index,vertex index] for edges.")
+            .capabilities(vec![ToolSelect]),
+        ScepterCommandMeta::new("screen.edit", "Edit a screen in one normal undo step. Params: {id,edits:[...]}. Ops: set_settings {data:TOML}; add_widget {name,polygon:[[x,y],...],data?:TOML,layer?,source?:TileSelector}; edit_widget {widget:creator UUID,name?,polygon?,data?,layer?,source?}; remove_widget {widget:creator UUID}.")
+            .capabilities(vec![ProjectWrite]).undoable(),
+        ScepterCommandMeta::new("prefab.edit", "Edit one prefab with {id,edits:[...]}, applied as one normal undo step. Ops: add_geometry {part,name,shape:box|cylinder|floor|ceiling,min,max,segments?,source?}; transform_geometry {objects,translation?,pivot?,rotation_y?,scale?}; remove_geometry {objects}; edit_mesh {objects?,vertices?,faces?,edges?,edit:{kind,...}} (move_vertices {delta}, push_faces {distance}, delete_faces, delete_vertices, merge_vertices, fill, split_edges, apply_source {source:TileSelector|null}); create_part {name,objects}; move_to_part {part,objects}; set_parent {part,parent:UUID|null}; remove_part {part}; create_support_surface {name,faces:[[object UUID,index],...]}; remove_support_surface {surface}.")
+            .capabilities(vec![ProjectWrite]).undoable(),
+        ScepterCommandMeta::new("prefab.graph.get", "Read a prefab part's graph and catalog. Params: {id:prefab UUID,part?:part UUID}. Lists the available parts.")
+            .capabilities(vec![ProjectRead]),
+        ScepterCommandMeta::new("prefab.graph.edit", "Edit the prefab part graph with {id,part,edits:[...]}. Supports add_node {definition,position} and graph.edit's move_node, fold_node, remove_node, set_value, connect, disconnect and tidy_branch. Batches compile and apply as one normal undo step.")
+            .capabilities(vec![ProjectWrite]).undoable(),
         ScepterCommandMeta::new("project.describe", "Describe the open Eldiron project.")
             .capabilities(vec![ProjectRead]),
+        ScepterCommandMeta::new("project.objects", "Browse the entire project tree. Kinds are region, character, item, screen, avatar, tileset, asset, prefab.")
+            .params(vec![
+                ScepterParamMeta::new("kind", "Filter by object kind.", false, "ProjectObjectKind"),
+                ScepterParamMeta::new("offset", "Start at this object index.", false, "integer"),
+                ScepterParamMeta::new("limit", "Page size, up to 256.", false, "integer"),
+            ])
+            .capabilities(vec![ProjectRead]),
+        ScepterCommandMeta::new("project.read_object", "Inspect a project object by {kind,id} from project.objects.")
+            .capabilities(vec![ProjectRead]),
+        ScepterCommandMeta::new("project.select_object", "Select {kind,id} in Creator, including non-map objects. Then use action.list and tool.list to discover operations for this context.")
+            .capabilities(vec![ProjectRead, ToolSelect]),
+        ScepterCommandMeta::new("project.create_object", "Create a region, character, item, screen, or avatar with {kind,name}.")
+            .capabilities(vec![ProjectWrite]).undoable(),
+        ScepterCommandMeta::new("project.rename_object", "Rename an object with {target:{kind,id},name}.")
+            .capabilities(vec![ProjectWrite]).undoable(),
+        ScepterCommandMeta::new("project.remove_object", "Remove a project object with {kind,id}, using Creator's normal undo history.")
+            .capabilities(vec![ProjectWrite]).undoable(),
         ScepterCommandMeta::new("project.save", "Save the open project to its current file.")
             .capabilities(vec![ProjectWrite]),
         ScepterCommandMeta::new("project.undo", "Undo the last undoable Creator change.")
@@ -374,7 +419,7 @@ pub fn built_in_commands() -> Vec<ScepterCommandMeta> {
             .capabilities(vec![RegionRead]),
         ScepterCommandMeta::new(
             "region.snapshot",
-            "Read sectors, vertices, tile sources and entities. Match editor.context's selected sector IDs and parse properties.data.Str as TOML for the sector description. Raw polygon points use [x,z,height].",
+            "Read all sectors, vertices, tile sources and entities in a region. Raw polygon points use [x,z,height]. Use sector.lookup for an individual or selected sector, especially on large maps.",
         )
         .params(vec![
             ScepterParamMeta::new(
@@ -400,7 +445,7 @@ pub fn built_in_commands() -> Vec<ScepterCommandMeta> {
         })]),
         ScepterCommandMeta::new(
             "region.summary",
-            "Read a compact AI-oriented 2D map understanding summary with bounds, landmarks, source usage, blocking/walkable roles, entities, items, and a coarse visual layout.",
+            "Read a map summary with bounds, sector names and Authoring titles, source usage, blocking/walkable roles, entities, items, and a coarse visual layout.",
         )
         .params(vec![
             ScepterParamMeta::new(
@@ -424,6 +469,21 @@ pub fn built_in_commands() -> Vec<ScepterCommandMeta> {
                 "include_ascii": true
             }
         })]),
+        ScepterCommandMeta::new(
+            "sector.lookup",
+            "Read focused sector details, including its Authoring title, description, bounds and footprint in [x,z] map coordinates. Match a numeric sector ID or an exact case-insensitive label against either the sector name or its Authoring TOML title. With no ID or label, inspect the current selection. Check match_count for ambiguity and use next_offset to read more matches.",
+        )
+        .params(vec![
+            ScepterParamMeta::new("region", "Region ID or name. Defaults to the active region.", false, "RegionRef"),
+            ScepterParamMeta::new("id", "Numeric sector ID in the region.", false, "integer"),
+            ScepterParamMeta::new("label", "Sector name or Authoring title.", false, "string"),
+            ScepterParamMeta::new("offset", "Read the next page of matches starting at this offset.", false, "integer"),
+        ])
+        .capabilities(vec![RegionRead])
+        .examples(vec![
+            json!({"command":"sector.lookup","params":{"label":"Windmill"}}),
+            json!({"command":"sector.lookup","params":{"id":32}}),
+        ]),
         ScepterCommandMeta::new(
             "region.render_preview",
             "Render a preview image for a region or region bounds.",
@@ -505,7 +565,7 @@ pub fn built_in_commands() -> Vec<ScepterCommandMeta> {
         })]),
         ScepterCommandMeta::new(
             "region.paint_outline",
-            "Paint the outline of a rectangular area in a 2D region.",
+            "Paint the perimeter of a rectangular area in a 2D region with {region,tile,rect:[x,z,width,depth],layer?}.",
         )
         .capabilities(vec![RegionWrite, TileRead])
         .previewable()
@@ -581,12 +641,24 @@ pub fn built_in_commands() -> Vec<ScepterCommandMeta> {
             "tile.contact_sheet",
             "Render a contact sheet for visual tile selection.",
         )
+        .params(vec![
+            ScepterParamMeta::new("tiles", "Ordered tile IDs or selectors, up to 64.", true, "TileSelector[]"),
+            ScepterParamMeta::new("columns", "Number of columns, up to 12.", false, "integer"),
+        ])
         .capabilities(vec![TileRead, Preview])
         .previewable(),
         ScepterCommandMeta::new(
             "tile.create_from_rgba",
             "Create a tile from RGBA8 pixel data and optional metadata.",
         )
+        .params(vec![
+            ScepterParamMeta::new("name", "Default tile alias.", true, "string"),
+            ScepterParamMeta::new("width", "Image width in pixels.", true, "integer"),
+            ScepterParamMeta::new("height", "Image height in pixels.", true, "integer"),
+            ScepterParamMeta::new("rgba_base64", "Base64 encoding of width * height * 4 raw bytes.", true, "string"),
+            ScepterParamMeta::new("role", "Creator tile role.", false, "string"),
+            ScepterParamMeta::new("blocking", "2D collision flag.", false, "boolean"),
+        ])
         .capabilities(vec![TileWrite])
         .previewable()
         .undoable(),
@@ -655,12 +727,11 @@ pub fn built_in_commands() -> Vec<ScepterCommandMeta> {
             "tileset.list_unimported",
             "List tileset cells or ranges that have not yet been imported into the tile system.",
         )
-        .params(vec![ScepterParamMeta::new(
-            "tileset",
-            "Tileset id, filename, or display name.",
-            true,
-            "string",
-        )])
+        .params(vec![
+            ScepterParamMeta::new("tileset", "Tileset id or display name.", true, "string"),
+            ScepterParamMeta::new("offset", "Start at this grid cell index.", false, "integer"),
+            ScepterParamMeta::new("limit", "Page size, up to 1024 cells.", false, "integer"),
+        ])
         .capabilities(vec![TileRead]),
         ScepterCommandMeta::new(
             "tileset.import_tile",

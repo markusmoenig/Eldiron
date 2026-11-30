@@ -183,7 +183,13 @@ impl Editor {
         let id = self.documents.project.regions[i].id;
         if self.server_ctx.shared.curr_region != id
             || self.server_ctx.shared.get_map_context() != MapContext::Region
+            || self.server_ctx.shared.pc.is_prefab()
         {
+            if self.server_ctx.shared.pc.is_prefab() {
+                self.server_ctx.docks.write().minimize(
+                    ui, ctx, &self.documents.project, &mut self.server_ctx,
+                );
+            }
             self.server_ctx.shared.curr_region = id;
             self.server_ctx.shared.editing_pos_buffer = None;
             crate::undo::project_helper::set_project_context(
@@ -197,6 +203,44 @@ impl Editor {
             crate::utils::editor_scene_full_rebuild(&self.documents.project, &self.server_ctx);
         }
     }
+    /// Reveal the live map through the regular workspace controls. The lower
+    /// dock stays selected, including Authoring, when returning to the split.
+    pub(super) fn scepter_reveal_region(
+        &mut self,
+        index: usize,
+        assistant: bool,
+        ui: &mut TheUI,
+        ctx: &mut TheContext,
+    ) {
+        if self.appearance_workspace.visible(ui) {
+            self.appearance_workspace.handle_event(
+                &TheEvent::StateChanged(
+                    TheId::named("Definition Appearance Close"), TheWidgetState::Clicked,
+                ),
+                &mut self.documents.project, ui, ctx, &mut self.server_ctx,
+            );
+        }
+        if self.server_ctx.docks.read().state != crate::dockmanager::DockManagerState::Minimized {
+            self.server_ctx.docks.write().minimize(
+                ui, ctx, &self.documents.project, &mut self.server_ctx,
+            );
+        }
+        self.scepter_activate_region(index, ui, ctx);
+        self.server_ctx.shared.editing_surface = None;
+        self.server_ctx.shared.active_detail_surface = None;
+        self.server_ctx.shared.geometry_edit_mode = GeometryEditMode::Geometry;
+        let replaced_viewport = crate::geometry_editor::is_visible(ui);
+        let material_page = ui.get_stack_layout("Sidebar Page Stack")
+            .is_some_and(|stack| stack.index() == crate::procedural_material::SIDEBAR_PAGE);
+        if replaced_viewport || (assistant && material_page) {
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            let page = if assistant { super::ai::PAGE } else { 0 };
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+            let page = 0;
+            Sidebar::set_navigation_page(page, ui, ctx);
+        }
+    }
+
     fn scepter_context_region(&self, region: Option<&RegionRef>) -> Result<usize, String> {
         if let Some(r) = region {
             region_index(&self.documents.project, r)
@@ -269,10 +313,12 @@ impl Editor {
             .collect::<Result<_, _>>()?;
         map.selected_geometry_faces = faces;
         map.selected_geometry_vertices = vertices;
-        map.geometry_selection_mode = if map.selected_geometry_faces.is_empty() {
-            0
-        } else {
+        map.geometry_selection_mode = if !map.selected_geometry_faces.is_empty() {
+            1
+        } else if !map.selected_geometry_vertices.is_empty() {
             2
+        } else {
+            0
         };
         map.selected_entity_item = c
             .targets
@@ -300,6 +346,10 @@ impl Editor {
             );
         }
         ctx.ui.send(TheEvent::Custom(
+            TheId::named("Map Selection Changed"),
+            TheValue::Empty,
+        ));
+        ctx.ui.send(TheEvent::Custom(
             TheId::named("Update Minimap"),
             TheValue::Empty,
         ));
@@ -310,6 +360,7 @@ impl Editor {
     pub(super) fn scepter_focus(
         &mut self,
         c: EditorFocus,
+        assistant: bool,
         ui: &mut TheUI,
         ctx: &mut TheContext,
     ) -> Result<Json, String> {
@@ -329,6 +380,11 @@ impl Editor {
         {
             return Err("Camera scale must be 0.1..1024".into());
         }
+        if view == EditorViewMode::FirstP
+            && pos.is_some_and(|position| (position - center).magnitude_squared() < 0.001)
+        {
+            return Err("First-person camera position must differ from its focus".into());
+        }
         let camera = if c.view.as_deref() == Some("2d_iso")
             || (c.view.is_none()
                 && self.documents.project.regions[i].map.camera == rusterix::MapCamera::TwoDIso)
@@ -338,7 +394,7 @@ impl Editor {
             rusterix::MapCamera::TwoD
         };
         let view_index = view.toolbar_index(camera);
-        self.scepter_activate_region(i, ui, ctx);
+        self.scepter_reveal_region(i, assistant, ui, ctx);
         // Switch synchronously before setting the requested anchor; the normal
         // lifecycle restores saved cameras, which must not overwrite this focus.
         self.server_ctx.tools.write().handle_event(
@@ -452,17 +508,41 @@ impl Editor {
         };
         match self.server_ctx.shared.editor_view_mode {
             EditorViewMode::D2 => {
-                c.view = Some("2d".into());
                 let grid = r.map.grid_size.max(0.1);
-                camera.center = [-r.map.offset.x / grid, 0., r.map.offset.y / grid];
-                c.zoom = Some(grid * size[1] as f32 / d.height.max(1) as f32);
-                let w = size[0] as f32 / c.zoom.unwrap();
-                let h = size[1] as f32 / c.zoom.unwrap();
+                let isometric = r.map.camera == rusterix::MapCamera::TwoDIso;
+                let projection = rusterix::isometric::Projection {
+                    origin: Vec2::new(r.map.offset.x, -r.map.offset.y),
+                    unit: grid,
+                };
+                let center = if isometric {
+                    projection.ground(Vec2::zero())
+                } else {
+                    Vec2::new(-r.map.offset.x, r.map.offset.y) / grid
+                };
+                c.view = Some(if isometric { "2d_iso" } else { "2d" }.into());
+                camera.center = [center.x, 0., center.y];
+                // The preview keeps the viewport scale. Bounds only set the
+                // chunk loading budget, so cap them independently of zoom.
+                let zoom = grid * size[1] as f32 / d.height.max(1) as f32;
+                c.zoom = Some(zoom);
+                let (w, h) = if isometric {
+                    let half = Vec2::new(d.width.max(1) as f32, d.height.max(1) as f32) * 0.5;
+                    let a = projection.ground(-half);
+                    let b = projection.ground(half);
+                    let c = projection.ground(Vec2::new(half.x, -half.y));
+                    let d = projection.ground(Vec2::new(-half.x, half.y));
+                    let min = [b, c, d].into_iter().fold(a, Vec2::partial_min);
+                    let max = [b, c, d].into_iter().fold(a, Vec2::partial_max);
+                    (max.x - min.x, max.y - min.y)
+                } else {
+                    (size[0] as f32 / zoom, size[1] as f32 / zoom)
+                };
+                let w = w.ceil().clamp(1., 256.);
+                let h = h.ceil().clamp(1., 256.);
                 c.bounds = Some([
-                    (camera.center[0] - w / 2.).floor() as i32,
-                    (camera.center[2] - h / 2.).floor() as i32,
-                    w.ceil().max(1.) as i32,
-                    h.ceil().max(1.) as i32,
+                    (center.x - w / 2.).floor() as i32,
+                    (center.y - h / 2.).floor() as i32,
+                    w as i32, h as i32,
                 ]);
             }
             EditorViewMode::Iso => {
@@ -580,15 +660,15 @@ mod focus_tests {
         let mut ui = TheUI::new();
         let mut ctx = TheContext::new(768, 512, 1.);
         let revision = editor.scepter_revision();
-        for view in ["iso", "2d", "iso", "2d"] {
+        for view in ["iso", "2d", "2d_iso", "iso", "2d_iso", "2d"] {
             let focus = EditorFocus {
                 region: None,
                 view: Some(view.into()),
                 center: [20., 0., -12.],
                 position: None,
-                scale: Some(if view == "2d" { 0.45 } else { 12. }),
+                scale: Some(if view.starts_with("2d") { 0.45 } else { 12. }),
             };
-            editor.scepter_focus(focus, &mut ui, &mut ctx).unwrap();
+            editor.scepter_focus(focus, false, &mut ui, &mut ctx).unwrap();
             let request: RegionRenderPreview = serde_json::from_value(
                 json!({"region":{"id":editor.server_ctx.shared.curr_region},"editor_view":true}),
             )
@@ -604,8 +684,11 @@ mod focus_tests {
             {
                 assert!((actual - expected).abs() < 0.0001);
             }
-            if view == "2d" {
+            if view.starts_with("2d") {
+                assert_eq!(preview.view.as_deref(), Some(view));
                 assert!((preview.zoom.unwrap() - 0.45).abs() < 0.0001);
+                let [_, _, width, height] = preview.bounds.unwrap();
+                assert!((1..=256).contains(&width) && (1..=256).contains(&height));
             } else {
                 assert_eq!(preview.camera.unwrap().scale, Some(12.));
             }

@@ -240,6 +240,8 @@ pub struct MaterialInputView {
 /// candidate changes in MaterialZ and supplies a fresh view after a successful edit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MaterialEditorCommand {
+    InspectRecipe,
+    ApplyRecipe(String),
     InspectOperation(String),
     InspectSurface,
     ChooseImage {
@@ -377,9 +379,16 @@ enum Hit {
 enum MaterialPane {
     Properties,
     RowInput,
+    Recipe,
     Tile,
     #[default]
     Sources,
+}
+
+impl MaterialPane {
+    fn has_text_editor(self) -> bool {
+        matches!(self, Self::Recipe | Self::Tile)
+    }
 }
 
 const HEADER: f32 = 0.;
@@ -677,6 +686,7 @@ pub struct MaterialEditorWidget {
     input_popup: Option<usize>,
     palette_scroll: usize,
     popup_scroll: usize,
+    recipe: Option<Result<String, String>>,
     source_edit: Option<(String, TheTextAreaEdit)>,
     source_focus: bool,
     source_help: bool,
@@ -684,6 +694,21 @@ pub struct MaterialEditorWidget {
     color_property: Option<usize>,
 }
 impl MaterialEditorWidget {
+    pub(crate) fn showing_recipe(&self) -> bool {
+        self.pane == MaterialPane::Recipe
+    }
+
+    pub(crate) fn set_recipe(&mut self, recipe: Option<Result<String, String>>) {
+        if self.recipe != recipe {
+            self.recipe = recipe;
+            if self.showing_recipe() {
+                self.source_edit = None;
+                self.source_focus = false;
+            }
+            self.dirty = true;
+        }
+    }
+
     /// Preserve the active native numeric edit during a geometry source refresh.
     /// Selection and undo use `set_view` to replace the controls completely.
     pub fn refresh_geometry_view(&mut self, view: MaterialEditorView) {
@@ -711,8 +736,10 @@ impl MaterialEditorWidget {
     }
     pub fn set_view(&mut self, view: MaterialEditorView) {
         self.gesture = None;
-        self.source_edit = None;
-        self.source_focus = false;
+        if !self.showing_recipe() {
+            self.source_edit = None;
+            self.source_focus = false;
+        }
         self.color_property = None;
         self.number_edits.clear();
         self.number_focus = None;
@@ -1860,7 +1887,7 @@ impl MaterialEditorWidget {
             MaterialPane::Properties,
             MaterialPane::Sources,
             MaterialPane::RowInput,
-            MaterialPane::Tile,
+            MaterialPane::Recipe,
         ]
         .into_iter()
         .enumerate()
@@ -2126,6 +2153,8 @@ impl MaterialEditorWidget {
                             .push(MaterialEditorCommand::InspectRow(row.clone()));
                     }
                     self.inspect_active_input();
+                } else if pane == MaterialPane::Recipe {
+                    self.commands.push(MaterialEditorCommand::InspectRecipe);
                 } else if pane == MaterialPane::Sources
                     && let Some(source) = &self.selected_source
                 {
@@ -2440,6 +2469,43 @@ impl MaterialEditorWidget {
             22.,
         )
     }
+    fn recipe_action_rect(&self, index: usize) -> GraphRect {
+        let l = self.layout();
+        let width = (l.width - 20.) / 3.;
+        rect(10. + index as f32 * width, l.height - 30., width - 4., 22.)
+    }
+    fn recipe_action(&mut self, index: usize, ctx: &mut TheContext) {
+        match index {
+            0 => {
+                if let Some(Ok(text)) = &self.recipe {
+                    #[cfg(feature = "native-ui")]
+                    if ctx.ui.command_paint {
+                        ctx.ui.editor_clipboard.push_back(
+                            theframework::text_edit::EditorClipboard::Write {
+                                text: text.clone(),
+                                cut: None,
+                            },
+                        );
+                        return;
+                    }
+                    ctx.ui.send(TheEvent::SetClipboard(TheValue::Text(text.clone()), None));
+                }
+            }
+            1 => {
+                if let Some((_, edit)) = &self.source_edit {
+                    let text = edit.text();
+                    if !text.trim().is_empty() {
+                        self.commands.push(MaterialEditorCommand::ApplyRecipe(text));
+                    }
+                }
+            }
+            2 if self.selected().is_some_and(|op| op.source.is_some()) => {
+                self.pane = MaterialPane::Tile;
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
     fn source_action(&mut self, action: usize) {
         let Some(operation) = self.selected() else {
             return;
@@ -2474,23 +2540,24 @@ impl MaterialEditorWidget {
         self.dirty = true;
     }
     fn sync_source_edit(&mut self, ctx: &mut TheContext) {
-        if self.pane != MaterialPane::Tile {
+        if !self.pane.has_text_editor() {
             self.source_focus = false;
             return;
         }
-        let Some(operation) = self.selected() else {
+        let recipe = self.showing_recipe();
+        let operation = self.selected().and_then(|op| Some((op.id.as_str(), op.source.as_ref()?)));
+        let owner = if recipe {
+            "@recipe"
+        } else if let Some((owner, _)) = operation {
+            owner
+        } else {
             self.source_edit = None;
             return;
         };
-        let Some(source) = &operation.source else {
-            self.source_edit = None;
-            return;
-        };
-        let owner = operation.id.clone();
         if !self
             .source_edit
             .as_ref()
-            .is_some_and(|(id, _)| id == &owner)
+            .is_some_and(|(id, _)| id == owner)
         {
             let mut edit = TheTextAreaEdit::new(self.id.clone());
             TheTextAreaEditTrait::set_embedded(&mut edit, true);
@@ -2499,15 +2566,20 @@ impl MaterialEditorWidget {
             edit.set_supports_undo(true);
             edit.use_statusbar(false);
             edit.use_global_statusbar(false);
-            edit.set_word_wrap(self.source_help);
-            edit.readonly(self.source_help);
-            if self.source_help {
-                edit.set_text(format!("{}\n\n{}", source.help, source.references));
-            } else {
-                edit.set_text(source.code.clone());
-                edit.display_line_number(true);
+            let help = self.source_help && !recipe;
+            edit.set_word_wrap(help);
+            edit.readonly(help);
+            if recipe {
+                edit.set_text(self.recipe.as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default());
+            } else if let Some((_, source)) = operation {
+                if help {
+                    edit.set_text(format!("{}\n\n{}", source.help, source.references));
+                } else {
+                    edit.set_text(source.code.clone());
+                    edit.display_line_number(true);
+                }
             }
-            self.source_edit = Some((owner, edit));
+            self.source_edit = Some((owner.to_owned(), edit));
         }
         let area = self.source_area();
         if let Some((_, edit)) = &mut self.source_edit {
@@ -2523,7 +2595,7 @@ impl MaterialEditorWidget {
         }
     }
     fn source_event(&mut self, event: &TheEvent, ctx: &mut TheContext) -> bool {
-        if self.pane != MaterialPane::Tile {
+        if !self.pane.has_text_editor() {
             return false;
         }
         if let TheEvent::Hover(p) = event {
@@ -2702,6 +2774,7 @@ impl TheWidget for MaterialEditorWidget {
             input_popup: None,
             palette_scroll: 0,
             popup_scroll: 0,
+            recipe: None,
             source_edit: None,
             source_focus: false,
             source_help: false,
@@ -2773,7 +2846,14 @@ impl TheWidget for MaterialEditorWidget {
         match event {
             TheEvent::MouseDown(p) => {
                 ctx.ui.set_focus(&self.id);
-                self.press([p.x as f32, p.y as f32]);
+                let point = [p.x as f32, p.y as f32];
+                if self.showing_recipe()
+                    && let Some(index) = (0..3).find(|index| self.recipe_action_rect(*index).contains(point))
+                {
+                    self.recipe_action(index, ctx);
+                } else {
+                    self.press(point);
+                }
             }
             TheEvent::MouseDragged(p) => self.drag([p.x as f32, p.y as f32]),
             TheEvent::MouseUp(p) => self.release([p.x as f32, p.y as f32]),
@@ -2871,7 +2951,7 @@ impl TheWidget for MaterialEditorWidget {
             }
         }
         self.sync_source_edit(ctx);
-        if self.pane == MaterialPane::Tile {
+        if self.pane.has_text_editor() {
             if let Some((_, edit)) = &mut self.source_edit {
                 edit.draw(&mut local, style, ctx);
             }
@@ -4240,6 +4320,46 @@ mod tests {
             "native preparation/input must not construct a CPU graph rasterizer"
         );
     }
+    #[cfg(feature = "native-ui")]
+    #[test]
+    fn native_material_recipe_tab_copies_full_text_and_applies_pasted_text() {
+        use theframework::{
+            platform::{ClipboardResult, InputEvent},
+            text_edit::{EditorClipboard, EditorCommand},
+        };
+        let mut w = widget();
+        let mut ctx = TheContext::new(420, 850, 1.);
+        let mut ui = TheUI::new();
+        ui.init(&mut ctx);
+        ctx.ui.command_paint = true;
+        let click = |rect: GraphRect| Vec2::new(rect.origin[0] as i32 + 3, rect.origin[1] as i32 + 3);
+        w.on_event(&TheEvent::MouseDown(click(w.layout().pane_tab(3))), &mut ctx);
+        assert_eq!(w.pane, MaterialPane::Recipe);
+        assert_eq!(w.take_commands(), vec![MaterialEditorCommand::InspectRecipe]);
+        let text = "project 1\nmaterial \"first\" called \"First\"\n";
+        w.set_recipe(Some(Ok(text.into())));
+        w.prepare_paint(&mut ctx, &TheDarkTheme::new());
+        w.on_event(&TheEvent::MouseDown(click(w.recipe_action_rect(0))), &mut ctx);
+        assert_eq!(
+            ctx.ui.editor_clipboard.pop_front(),
+            Some(EditorClipboard::Write { text: text.into(), cut: None }),
+        );
+        w.on_event(&TheEvent::MouseDown(click(w.source_area())), &mut ctx);
+        w.editor_command(EditorCommand::SelectAll, &mut ctx);
+        w.editor_command(EditorCommand::Paste, &mut ctx);
+        let Some(EditorClipboard::Read { request }) = ctx.ui.editor_clipboard.pop_front() else {
+            panic!("Paste must request the platform clipboard");
+        };
+        let pasted = "project 1\nmaterial \"second\" called \"Second\"";
+        w.editor_input(&InputEvent::Clipboard {
+            request,
+            result: ClipboardResult::Text(Some(pasted.into())),
+        }, &mut ctx);
+        assert!(w.take_commands().is_empty());
+        w.on_event(&TheEvent::MouseDown(click(w.recipe_action_rect(1))), &mut ctx);
+        assert_eq!(w.take_commands(), vec![MaterialEditorCommand::ApplyRecipe(pasted.into())]);
+    }
+
     #[cfg(feature = "native-ui")]
     #[test]
     fn native_material_scope_loss_cancels_preedit_and_numeric_gestures() {

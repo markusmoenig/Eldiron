@@ -6,6 +6,8 @@ pub mod console;
 pub mod data;
 pub mod data_editor;
 pub mod data_undo;
+#[cfg(feature = "native-ui")]
+pub(crate) mod graph_edit;
 pub mod help;
 pub mod iso_paint;
 pub mod log;
@@ -37,11 +39,22 @@ pub enum DockMaximizedState {
 
 #[allow(unused)]
 pub trait Dock: Send + Sync {
+    #[cfg(feature = "native-ui")]
+    fn nodes_dock(&mut self) -> Option<&mut nodes::NodesDock> {
+        None
+    }
+
     fn new() -> Self
     where
         Self: Sized;
 
     fn setup(&mut self, ctx: &mut TheContext) -> TheCanvas;
+
+    #[cfg(all(feature = "native-ui", not(target_arch = "wasm32")))]
+    fn prefab_editor_dock(&mut self) -> Option<&mut prefabs_editor::PrefabsEditorDock> {
+        None
+    }
+
 
     fn activate(
         &mut self,

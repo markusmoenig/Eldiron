@@ -30,6 +30,13 @@ enum AuthoringTarget {
 }
 
 impl AuthoringTarget {
+    fn supports_resource_binding(self) -> bool {
+        matches!(
+            self,
+            Self::Sector(..) | Self::Linedef(..) | Self::GeometryObject(..)
+        )
+    }
+
     fn entity_key(self) -> EntityKey {
         match self {
             Self::Sector(region_id, _, creator_id) => {
@@ -77,11 +84,31 @@ impl AuthoringTarget {
     }
 }
 
+const EDITOR: &str = "DockAuthoringEditor";
+const TOOLBAR: &str = "Authoring Dock Toolbar";
+const RESOURCES: &str = "Authoring Resource Controls";
+const TOGGLE_RESOURCES: &str = "Authoring Toggle Resources";
+const ROW_HEIGHT: i32 = 26;
+
+pub(crate) fn sector_authoring(sector: &rusterix::Sector) -> Option<toml::Table> {
+    sector.properties.get_str("data")?.parse().ok()
+}
+
+pub(crate) fn authoring_field<'a>(data: Option<&'a toml::Table>, key: &str) -> Option<&'a str> {
+    let value = data?.get(key)?.as_str()?.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+pub(crate) fn editor_has_focus(ctx: &TheContext) -> bool {
+    ctx.ui.focus.as_ref().is_some_and(|id| id.name == EDITOR)
+}
+
 pub struct AuthoringDock {
     entity_undos: FxHashMap<EntityKey, CodeUndo>,
     current_entity: Option<EntityKey>,
     max_undo: usize,
     prev_state: Option<TheTextEditState>,
+    resources_expanded: bool,
 }
 
 impl Dock for AuthoringDock {
@@ -94,45 +121,73 @@ impl Dock for AuthoringDock {
             current_entity: None,
             max_undo: 30,
             prev_state: None,
+            resources_expanded: false,
         }
     }
 
     fn setup(&mut self, _ctx: &mut TheContext) -> TheCanvas {
+        self.resources_expanded = false;
         let mut center = TheCanvas::new();
 
         let mut toolbar_canvas = TheCanvas::default();
-        toolbar_canvas.set_widget(TheTraybar::new(TheId::empty()));
-        let mut toolbar_hlayout = TheHLayout::new(TheId::empty());
+        let mut background = TheTraybar::new(TheId::named(TOOLBAR));
+        background.limiter_mut().set_max_height(ROW_HEIGHT);
+        toolbar_canvas.set_widget(background);
+        let mut toolbar_hlayout = TheHLayout::new(TheId::named("Authoring Title Row"));
         toolbar_hlayout.set_background_color(None);
         toolbar_hlayout.set_margin(Vec4::new(10, 1, 5, 1));
-        toolbar_hlayout.set_padding(3);
+        toolbar_hlayout.set_mode(TheHLayoutMode::SizeBased);
 
         let mut title = TheText::new(TheId::named("Authoring Dock Title"));
         title.set_text(fl!("authoring_select_prompt"));
         title.set_text_size(12.0);
-        title.limiter_mut().set_max_width(140);
         toolbar_hlayout.add_widget(Box::new(title));
+
+        let mut resource_button = TheTraybarButton::new(TheId::named(TOGGLE_RESOURCES));
+        resource_button.set_text(fl!("authoring_resources"));
+        resource_button.set_fixed_size(false);
+        resource_button.set_status_text("Show resource binding for the selected map element.");
+        let mut resource_button_canvas = TheCanvas::default();
+        let mut button_background = TheTraybar::new(TheId::empty());
+        button_background.limiter_mut().set_max_width(100);
+        resource_button_canvas.set_widget(button_background);
+        let mut button_layout = TheHLayout::new(TheId::empty());
+        button_layout.set_background_color(None);
+        button_layout.set_margin(Vec4::new(5, 2, 5, 2));
+        button_layout.set_mode(TheHLayoutMode::SizeBased);
+        button_layout.add_widget(Box::new(resource_button));
+        resource_button_canvas.set_layout(button_layout);
+        toolbar_canvas.set_layout(toolbar_hlayout);
+        toolbar_canvas.set_right(resource_button_canvas);
+
+        let mut resource_row = TheHLayout::new(TheId::named(RESOURCES));
+        resource_row.set_margin(Vec4::new(10, 1, 5, 1));
+        resource_row.set_padding(3);
+        resource_row.limiter_mut().set_max_height(0);
         let mut profiles = TheDropdownMenu::new(TheId::named("Authoring Resource Profile"));
         profiles.limiter_mut().set_max_width(170);
         profiles.add_option("No resource profiles".into());
         profiles.set_status_text("Select a ruleset resource profile for this map placement.");
-        toolbar_hlayout.add_widget(Box::new(profiles));
+        resource_row.add_widget(Box::new(profiles));
         let mut pools = TheDropdownMenu::new(TheId::named("Authoring Resource Pool"));
         pools.limiter_mut().set_max_width(140);
         pools.add_option("Independent".into());
         pools.set_status_text(
             "An optional shared pool owns stock across access points and regions.",
         );
-        toolbar_hlayout.add_widget(Box::new(pools));
+        resource_row.add_widget(Box::new(pools));
         let mut bind = TheTraybarButton::new(TheId::named("Authoring Bind Resource"));
         bind.set_text("Bind Resource".into());
         bind.set_fixed_size(false);
-        toolbar_hlayout.add_widget(Box::new(bind));
+        resource_row.add_widget(Box::new(bind));
 
-        toolbar_canvas.set_layout(toolbar_hlayout);
+        let mut resources_canvas = TheCanvas::default();
+        resources_canvas.set_layout(resource_row);
+        toolbar_canvas.set_bottom(resources_canvas);
+        toolbar_canvas.bottom_is_expanding = true;
         center.set_top(toolbar_canvas);
 
-        let mut textedit = TheTextAreaEdit::new(TheId::named("DockAuthoringEditor"));
+        let mut textedit = TheTextAreaEdit::new(TheId::named(EDITOR));
         if let Some(bytes) = crate::Embedded::get("parser/TOML.sublime-syntax") {
             if let Ok(source) = std::str::from_utf8(bytes.data.as_ref()) {
                 textedit.add_syntax_from_string(source);
@@ -176,17 +231,25 @@ impl Dock for AuthoringDock {
         server_ctx: &mut CreatorContext,
     ) -> bool {
         match event {
+            TheEvent::StateChanged(id, TheWidgetState::Clicked) if id.name == TOGGLE_RESOURCES => {
+                if self
+                    .current_target(project, server_ctx)
+                    .is_some_and(AuthoringTarget::supports_resource_binding)
+                {
+                    self.set_resources_expanded(!self.resources_expanded, ui, ctx);
+                }
+                true
+            }
             TheEvent::StateChanged(id, TheWidgetState::Clicked)
                 if id.name == "Authoring Bind Resource" =>
             {
-                if !self.current_target(project, server_ctx).is_some_and(|t| {
-                    matches!(
-                        t,
-                        AuthoringTarget::Sector(..)
-                            | AuthoringTarget::Linedef(..)
-                            | AuthoringTarget::GeometryObject(..)
-                    )
-                }) {
+                if !self.resources_expanded {
+                    return false;
+                }
+                if !self
+                    .current_target(project, server_ctx)
+                    .is_some_and(AuthoringTarget::supports_resource_binding)
+                {
                     ctx.ui.send(TheEvent::SetStatusText(
                         TheId::empty(),
                         "Select a map tile, edge or 3D object to bind a resource".into(),
@@ -217,7 +280,7 @@ impl Dock for AuthoringDock {
                 });
                 match result {
                     Ok(source) => {
-                        if let Some(edit) = ui.get_text_area_edit("DockAuthoringEditor") {
+                        if let Some(edit) = ui.get_text_area_edit(EDITOR) {
                             let before = edit.get_state();
                             edit.set_value(TheValue::Text(source.clone()));
                             let after = edit.get_state();
@@ -230,8 +293,12 @@ impl Dock for AuthoringDock {
                 }
                 true
             }
-            TheEvent::ValueChanged(id, value) if id.name == "DockAuthoringEditor" => {
-                if let Some(edit) = ui.get_text_area_edit("DockAuthoringEditor")
+            TheEvent::GainedFocus(id) | TheEvent::LostFocus(id) if id.name == EDITOR => {
+                self.set_undo_state_to_ui(ctx);
+                false
+            }
+            TheEvent::ValueChanged(id, value) if id.name == EDITOR => {
+                if let Some(edit) = ui.get_text_area_edit(EDITOR)
                     && let Some(prev) = &self.prev_state
                 {
                     let current_state = edit.get_state();
@@ -242,6 +309,7 @@ impl Dock for AuthoringDock {
 
                 if let Some(text) = value.to_string() {
                     self.write_current(project, server_ctx, text);
+                    self.update_title(self.current_target(project, server_ctx), project, ui, ctx);
                 }
                 true
             }
@@ -295,12 +363,13 @@ impl Dock for AuthoringDock {
     ) {
         if let Some(entity_key) = self.current_entity
             && let Some(undo) = self.entity_undos.get_mut(&entity_key)
-            && let Some(edit) = ui.get_text_area_edit("DockAuthoringEditor")
+            && let Some(edit) = ui.get_text_area_edit(EDITOR)
         {
             undo.undo(edit);
             self.prev_state = Some(edit.get_state());
             self.set_undo_state_to_ui(ctx);
             self.write_current(project, server_ctx, edit.text());
+            self.update_title(self.current_target(project, server_ctx), project, ui, ctx);
         }
     }
 
@@ -313,16 +382,25 @@ impl Dock for AuthoringDock {
     ) {
         if let Some(entity_key) = self.current_entity
             && let Some(undo) = self.entity_undos.get_mut(&entity_key)
-            && let Some(edit) = ui.get_text_area_edit("DockAuthoringEditor")
+            && let Some(edit) = ui.get_text_area_edit(EDITOR)
         {
             undo.redo(edit);
             self.prev_state = Some(edit.get_state());
             self.set_undo_state_to_ui(ctx);
             self.write_current(project, server_ctx, edit.text());
+            self.update_title(self.current_target(project, server_ctx), project, ui, ctx);
         }
     }
 
     fn set_undo_state_to_ui(&self, ctx: &mut TheContext) {
+        if !editor_has_focus(ctx) {
+            ctx.ui.send(TheEvent::Custom(
+                TheId::named("Set Project Undo State"),
+                TheValue::Empty,
+            ));
+            return;
+        }
+
         if let Some(entity_key) = self.current_entity
             && let Some(undo) = self.entity_undos.get(&entity_key)
         {
@@ -624,8 +702,11 @@ impl AuthoringDock {
             AuthoringTarget::Sector(_, id, _) => project
                 .get_region(&target.region_id().unwrap())
                 .and_then(|region| region.map.find_sector(id))
-                .map(|sector| sector.name.clone())
-                .filter(|name| !name.trim().is_empty())
+                .and_then(|sector| {
+                    authoring_field(sector_authoring(sector).as_ref(), "title")
+                        .map(|title| format!("{} ({title})", target.title()))
+                        .or_else(|| (!sector.name.trim().is_empty()).then(|| sector.name.clone()))
+                })
                 .unwrap_or_else(|| target.title()),
             AuthoringTarget::Linedef(_, id, _) => project
                 .get_region(&target.region_id().unwrap())
@@ -787,6 +868,13 @@ impl AuthoringDock {
         ctx: &mut TheContext,
         project: &Project,
     ) {
+        let can_bind_resources = target.is_some_and(AuthoringTarget::supports_resource_binding);
+        if !can_bind_resources || target.map(AuthoringTarget::entity_key) != self.current_entity {
+            self.set_resources_expanded(false, ui, ctx);
+        }
+        if let Some(button) = ui.get_widget(TOGGLE_RESOURCES) {
+            button.set_disabled(!can_bind_resources);
+        }
         if let Ok(doc) = project.rules_catalogue_document() {
             let catalogue = doc.catalogue();
             for (id, domain, independent) in [
@@ -816,8 +904,30 @@ impl AuthoringDock {
         let text = target
             .and_then(|target| self.read_target_text(project, target))
             .unwrap_or_default();
-        ui.set_widget_value("DockAuthoringEditor", ctx, TheValue::Text(text));
+        if let Some(editor) = ui.get_text_area_edit(EDITOR)
+            && editor.text() != text
+        {
+            editor.set_text(text);
+        }
 
+        self.update_title(target, project, ui, ctx);
+        self.current_entity = target.map(|target| target.entity_key());
+        self.set_undo_state_to_ui(ctx);
+
+        if let Some(edit) = ui.get_text_area_edit(EDITOR) {
+            self.prev_state = Some(edit.get_state());
+        } else {
+            self.prev_state = None;
+        }
+    }
+
+    fn update_title(
+        &self,
+        target: Option<AuthoringTarget>,
+        project: &Project,
+        ui: &mut TheUI,
+        ctx: &mut TheContext,
+    ) {
         let title = target
             .map(|target| {
                 format!(
@@ -828,15 +938,21 @@ impl AuthoringDock {
             })
             .unwrap_or_else(|| fl!("authoring_select_prompt"));
         ui.set_widget_value("Authoring Dock Title", ctx, TheValue::Text(title));
+    }
 
-        self.current_entity = target.map(|target| target.entity_key());
-        self.set_undo_state_to_ui(ctx);
-
-        if let Some(edit) = ui.get_text_area_edit("DockAuthoringEditor") {
-            self.prev_state = Some(edit.get_state());
-        } else {
-            self.prev_state = None;
+    fn set_resources_expanded(&mut self, expanded: bool, ui: &mut TheUI, ctx: &mut TheContext) {
+        self.resources_expanded = expanded;
+        if let Some(row) = ui.get_layout(RESOURCES) {
+            row.limiter_mut().set_max_height(if expanded { ROW_HEIGHT } else { 0 });
         }
+        if let Some(toolbar) = ui.get_widget(TOOLBAR) {
+            toolbar.limiter_mut().set_max_height(if expanded {
+                2 * ROW_HEIGHT
+            } else {
+                ROW_HEIGHT
+            });
+        }
+        ctx.ui.invalidate_layout();
     }
 
     fn add_undo(&mut self, atom: CodeUndoAtom, ctx: &mut TheContext) {
@@ -885,7 +1001,21 @@ mod tests {
         }
         ui.canvas = dock.setup(&mut ctx);
         dock.activate(&mut ui, &mut ctx, &project, &mut server);
-        let before = ui.get_text_area_edit("DockAuthoringEditor").unwrap().text();
+        ui.canvas.layout(1000, 700, &mut ctx);
+        let title = *ui.get_widget("Authoring Dock Title").unwrap().dim();
+        assert!(title.is_valid());
+        assert!(!ui.get_widget("Authoring Resource Profile").unwrap().dim().is_valid());
+        assert!(dock.handle_event(
+            &TheEvent::StateChanged(TheId::named(TOGGLE_RESOURCES), TheWidgetState::Clicked),
+            &mut ui,
+            &mut ctx,
+            &mut project,
+            &mut server,
+        ));
+        ui.canvas.layout(1000, 700, &mut ctx);
+        let profile = *ui.get_widget("Authoring Resource Profile").unwrap().dim();
+        assert!(profile.is_valid() && profile.y >= title.y + title.height);
+        let before = ui.get_text_area_edit(EDITOR).unwrap().text();
         let profiles = project
             .rules_catalogue_document()
             .unwrap()

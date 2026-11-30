@@ -200,7 +200,12 @@ impl Scanner {
             c if is_digit(c) => self.number(),
             b'.' => self.make_token(TokenType::Dot),
             c if is_alpha(c) => self.identifier(),
-            _ => self.make_token(TokenType::Unknown), //self.error_token("Unexpected character."),
+            _ => {
+                while !self.code.is_char_boundary(self.current) {
+                    self.current += 1;
+                }
+                self.make_token(TokenType::Unknown)
+            }
         }
     }
 

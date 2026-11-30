@@ -9,6 +9,7 @@ const TILE_BOARD_COLS: i32 = 12;
 const TILE_BOARD_EXTRA_COLS: i32 = 1;
 const TILE_BOARD_EXTRA_ROWS: i32 = 1;
 const TILE_CELL_BASE: i32 = 40;
+const TILE_DRAG_THRESHOLD_SQUARED: i32 = 16;
 
 #[derive(Clone, Copy)]
 struct TileBoardEntry {
@@ -21,6 +22,15 @@ struct TileBoardEntry {
 struct TileBoardPlacement {
     source: TileSource,
     rect: Vec4<i32>,
+}
+
+#[derive(Clone, Copy)]
+struct TileDrag {
+    tab: usize,
+    source: TileSource,
+    start_cell: Vec2<i32>,
+    origin: Vec2<i32>,
+    drop_cell: Option<Vec2<i32>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,9 +108,7 @@ pub struct TilesDock {
     tab_offset: Vec<Vec2<i32>>,
     placements: Vec<Vec<TileBoardPlacement>>,
     drag_pan: Option<(usize, Vec2<i32>, Vec2<i32>)>,
-    drag_item: Option<(usize, TileSource, Vec2<i32>, Vec2<i32>)>,
-    drag_drop_cell: Option<(usize, Vec2<i32>)>,
-    drag_hover_coord: Option<(usize, Vec2<i32>)>,
+    drag_item: Option<TileDrag>,
     particle_preview_time: f32,
     particle_preview_last_tick: Instant,
 }
@@ -133,8 +141,6 @@ impl Dock for TilesDock {
             placements: Vec::new(),
             drag_pan: None,
             drag_item: None,
-            drag_drop_cell: None,
-            drag_hover_coord: None,
             particle_preview_time: 0.0,
             particle_preview_last_tick: Instant::now(),
         }
@@ -961,15 +967,17 @@ impl Dock for TilesDock {
                         let start_cell = self
                             .source_board_cell(project, tab, source)
                             .unwrap_or(Vec2::zero());
-                        self.drag_item = Some((tab, source, start_cell, Vec2::zero()));
-                        self.drag_drop_cell = Some((tab, start_cell));
-                        self.drag_hover_coord = Some((tab, *coord));
+                        self.drag_item = Some(TileDrag {
+                            tab,
+                            source,
+                            start_cell,
+                            origin: *coord,
+                            drop_cell: None,
+                        });
                         self.drag_pan = None;
                     } else {
                         self.drag_pan = Some((tab, *coord, self.tab_offset[tab]));
                         self.drag_item = None;
-                        self.drag_drop_cell = None;
-                        self.drag_hover_coord = None;
                     }
                     if let Some(source) = self.pick_source(project, tab, *coord) {
                         self.select_source(project, source, ui, ctx, server_ctx);
@@ -993,15 +1001,16 @@ impl Dock for TilesDock {
             }
             TheEvent::RenderViewDragged(id, coord) => {
                 if let Some(tab) = self.tab_from_view_name(&id.name) {
-                    if let Some((drag_tab, _source, _start_cell, grab_offset)) = self.drag_item
-                        && drag_tab == tab
-                    {
+                    if let Some(mut drag) = self.drag_item.filter(|drag| drag.tab == tab) {
+                        if drag.drop_cell.is_none()
+                            && (*coord - drag.origin).magnitude_squared()
+                                < TILE_DRAG_THRESHOLD_SQUARED
+                        {
+                            return false;
+                        }
                         self.auto_scroll_drag(ui, tab, &id.name, *coord);
-                        self.drag_drop_cell = self.coord_to_board_cell(tab, *coord).map(|cell| {
-                            let cell = cell - grab_offset;
-                            (tab, Vec2::new(cell.x.max(0), cell.y.max(0)))
-                        });
-                        self.drag_hover_coord = Some((tab, *coord));
+                        drag.drop_cell = self.coord_to_board_cell(tab, *coord);
+                        self.drag_item = Some(drag);
                     } else if let Some((drag_tab, origin, start_offset)) = self.drag_pan
                         && drag_tab == tab
                     {
@@ -1016,22 +1025,16 @@ impl Dock for TilesDock {
                 }
             }
             TheEvent::RenderViewUp(id, _coord) => {
-                if self.tab_from_view_name(&id.name).is_some() {
-                    if let Some((tab, source, start_cell, _grab_offset)) = self.drag_item {
+                if let Some(tab) = self.tab_from_view_name(&id.name) {
+                    if let Some(drag) = self.drag_item.take()
+                        && drag.tab == tab
+                        && let Some(cell) = drag.drop_cell
+                        && cell != drag.start_cell
+                    {
                         let before = project.clone();
-                        let mut changed = false;
-                        if let Some((drop_tab, cell)) = self.drag_drop_cell
-                            && drop_tab == tab
-                        {
-                            changed = self
-                                .try_move_with_displacement(project, tab, source, start_cell, cell);
-                            if !changed {
-                                self.set_board_position_for_tab(project, tab, source, start_cell);
-                            }
-                        } else {
-                            self.set_board_position_for_tab(project, tab, source, start_cell);
-                        }
-                        if changed {
+                        if self.try_move_with_displacement(
+                            project, tab, drag.source, drag.start_cell, cell,
+                        ) {
                             let after = project.clone();
                             server_ctx.history.write().add_undo(
                                 ProjectUndoAtom::TilePickerEdit(Box::new(before), Box::new(after)),
@@ -1040,9 +1043,6 @@ impl Dock for TilesDock {
                         }
                     }
                     self.drag_pan = None;
-                    self.drag_item = None;
-                    self.drag_drop_cell = None;
-                    self.drag_hover_coord = None;
                     self.render_views(ui, ctx, project);
                     redraw = true;
                 }
@@ -1069,8 +1069,6 @@ impl Dock for TilesDock {
                 if self.tab_from_view_name(&id.name).is_some() {
                     self.drag_pan = None;
                     self.drag_item = None;
-                    self.drag_drop_cell = None;
-                    self.drag_hover_coord = None;
                     self.tile_preview_mode = false;
                     self.tile_hover_source = None;
                     ctx.ui.send(TheEvent::Custom(
@@ -1928,11 +1926,10 @@ impl TilesDock {
         }
 
         if tab == self.active_tab
-            && let Some((preview_tab, preview_cell)) = self.drag_drop_cell
-            && preview_tab == tab
-            && let Some((_, preview_source, _, _)) = self.drag_item
+            && let Some(drag) = self.drag_item.filter(|drag| drag.tab == tab)
+            && let Some(preview_cell) = drag.drop_cell
         {
-            let span = self.source_span(project, preview_source);
+            let span = self.source_span(project, drag.source);
             let preview_rect = Vec4::new(
                 preview_cell.x * cell - offset.x,
                 preview_cell.y * cell - offset.y,
@@ -1953,7 +1950,7 @@ impl TilesDock {
                 project,
                 tab,
                 preview_rect,
-                preview_source,
+                drag.source,
                 0.55,
             );
         }
@@ -2978,6 +2975,61 @@ mod tests {
         );
         assert!(project.collection_contains_source(&collection_id, TileSource::SingleTile(id)));
         assert_eq!(server_ctx.shared.curr_tile_board_cell, None);
+    }
+
+    #[test]
+    fn clicking_a_bottom_row_tile_leaves_the_board_and_history_unchanged() {
+        let mut dock = <TilesDock as Dock>::new();
+        let mut project = Project::new();
+        let tile = rusterix::Tile::from_texture(rusterix::Texture::alloc(8, 8));
+        let source = TileSource::SingleTile(tile.id);
+        let tile_id = tile.id;
+        project.tiles.insert(tile_id, tile);
+        let mut ctx = TheContext::new(400, 350, 1.0);
+        let mut ui = TheUI::new();
+        ui.canvas = dock.setup(&mut ctx);
+        dock.sync_tabs(&mut ui, &mut ctx, &project);
+        ui.canvas.set_dim(TheDim::sized(400, 350), &mut ctx);
+        let view_name = dock.view_name(0);
+        let height = ui.get_render_view(&view_name).unwrap().dim().height;
+        let cell = (TILE_CELL_BASE as f32 * dock.zoom) as i32;
+        assert!(height > cell + 36);
+        let start = Vec2::new(1, height / cell + 1);
+        let click = Vec2::new(cell + cell / 2, height - 2);
+        let offset = Vec2::new(0, (start.y + 1) * cell - 2 - click.y);
+        project.ensure_tile_board_space(start + Vec2::new(0, 4));
+        project.set_tile_board_position(source, start);
+        dock.tab_offset[0] = offset;
+        dock.render_views(&mut ui, &mut ctx, &project);
+        let before = serde_json::to_value(&project).unwrap();
+        let mut server_ctx = CreatorContext::default();
+        let id = TheId::named(&view_name);
+
+        for nudge in [None, Some(Vec2::new(1, 0))] {
+            let events = [
+                Some(TheEvent::RenderViewClicked(id.clone(), click)),
+                nudge.map(|nudge| TheEvent::RenderViewDragged(id.clone(), click + nudge)),
+                Some(TheEvent::RenderViewUp(id.clone(), click)),
+            ];
+            for event in events.into_iter().flatten() {
+                dock.handle_event(&event, &mut ui, &mut ctx, &mut project, &mut server_ctx);
+            }
+            assert_eq!(server_ctx.shared.curr_tile_id, Some(tile_id));
+            assert_eq!(dock.tab_offset[0], offset);
+            assert_eq!(serde_json::to_value(&project).unwrap(), before);
+            assert!(!server_ctx.history.read().has_undo());
+        }
+
+        let drop = click - Vec2::new(0, cell);
+        for event in [
+            TheEvent::RenderViewClicked(id.clone(), click),
+            TheEvent::RenderViewDragged(id.clone(), drop),
+            TheEvent::RenderViewUp(id, drop),
+        ] {
+            dock.handle_event(&event, &mut ui, &mut ctx, &mut project, &mut server_ctx);
+        }
+        assert_eq!(project.tile_board_position(source), Some(start - Vec2::new(0, 1)));
+        assert!(server_ctx.history.read().has_undo());
     }
 
     #[test]

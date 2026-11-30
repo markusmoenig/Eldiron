@@ -27,9 +27,43 @@ pub struct TheTraybarButton {
 
     fixed_size: bool,
     is_toggle: bool,
+    primary: bool,
 }
 
 impl TheTraybarButton {
+    fn primary_colors(&self, theme: &dyn TheTheme, hovered: bool) -> Option<(RGBA, RGBA)> {
+        if !self.primary || self.is_disabled {
+            return None;
+        }
+        let mut fill = *theme.color(TraybarButtonClickedBorder);
+        let [r, g, b, _] = fill.map(|channel| {
+            let value = channel as f32 / 255.;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let text = if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 {
+            [0, 0, 0, 255]
+        } else {
+            [255, 255, 255, 255]
+        };
+        if hovered {
+            for (channel, foreground) in fill[..3].iter_mut().zip(text) {
+                *channel = ((u16::from(*channel) * 9 + u16::from(foreground)) / 10) as u8;
+            }
+        }
+        Some((fill, text))
+    }
+
+    fn text_color(&self, theme: &dyn TheTheme, primary: Option<(RGBA, RGBA)>) -> RGBA {
+        primary
+            .map(|(_, text)| text)
+            .or_else(|| self.custom_color.as_ref().map(TheColor::to_u8_array))
+            .unwrap_or(*theme.color(SectionbarNormalTextColor))
+    }
+
     fn invalidate_retained_paint(&mut self) {
         self.is_dirty = true;
         #[cfg(feature = "text")]
@@ -70,6 +104,7 @@ impl TheWidget for TheTraybarButton {
         } else {
             *p.theme.color(border)
         };
+        let primary = self.primary_colors(p.theme, self.id.equals(&p.ui.hover));
         p.list.rect(r, radius, crate::theui::paint::rgba(border));
         let inner = Rect::new(
             r.x + 1.,
@@ -77,7 +112,15 @@ impl TheWidget for TheTraybarButton {
             (r.width - 2.).max(0.),
             (r.height - 2.).max(0.),
         );
-        p.theme_fill(inner, (radius - 1.).max(0.), role);
+        if let Some((fill, _)) = primary {
+            p.list.rect(
+                inner,
+                (radius - 1.).max(0.),
+                crate::theui::paint::rgba(fill),
+            );
+        } else {
+            p.theme_fill(inner, (radius - 1.).max(0.), role);
+        }
         let size = self
             .icon
             .as_ref()
@@ -113,11 +156,7 @@ impl TheWidget for TheTraybarButton {
                 p.icon(&self.icon_name, target)?;
             }
         }
-        let color = self
-            .custom_color
-            .as_ref()
-            .map(|v| v.to_u8_array())
-            .unwrap_or(*p.theme.color(SectionbarNormalTextColor));
+        let color = self.text_color(p.theme, primary);
         if self.is_disabled {
             p.list.ops.push(crate::paint::PaintOp::PushOpacity(0.5));
         }
@@ -167,6 +206,7 @@ impl TheWidget for TheTraybarButton {
             context_menu: None,
             fixed_size: false,
             is_toggle: false,
+            primary: false,
         }
     }
 
@@ -354,7 +394,16 @@ impl TheWidget for TheTraybarButton {
             self.dim.width,
             self.dim.height,
         );
-        draw_button_chrome(buffer, bounds, paint_role, border, style, ctx);
+        let primary = self.primary_colors(style.theme().as_ref(), self.id.equals(&ctx.ui.hover));
+        draw_button_chrome(
+            buffer,
+            bounds,
+            paint_role,
+            border,
+            primary.map(|(fill, _)| fill),
+            style,
+            ctx,
+        );
         shrinker.shrink(1);
 
         let icon = self.icon.as_ref().or_else(|| ctx.ui.icon(&self.icon_name));
@@ -407,11 +456,7 @@ impl TheWidget for TheTraybarButton {
         }
 
         if !self.text.is_empty() {
-            let color = if let Some(custom) = &self.custom_color {
-                custom.to_u8_array()
-            } else {
-                *style.theme().color(SectionbarNormalTextColor)
-            };
+            let color = self.text_color(style.theme().as_ref(), primary);
             ctx.draw.text_rect_blend(
                 buffer.draw_target(),
                 &self.dim.to_buffer_shrunk_utuple(&shrinker),
@@ -449,6 +494,7 @@ pub trait TheTraybarButtonTrait {
     fn set_fixed_size(&mut self, fixed_size: bool);
     fn set_is_toggle(&mut self, is_toggle: bool);
     fn set_custom_color(&mut self, color: Option<TheColor>);
+    fn set_primary(&mut self, primary: bool);
 }
 
 impl TheTraybarButtonTrait for TheTraybarButton {
@@ -494,6 +540,13 @@ impl TheTraybarButtonTrait for TheTraybarButton {
         self.invalidate_retained_paint();
         self.is_toggle = is_toggle;
     }
+    fn set_primary(&mut self, primary: bool) {
+        if self.primary != primary {
+            self.primary = primary;
+            self.invalidate_retained_paint();
+        }
+    }
+
     fn set_custom_color(&mut self, color: Option<TheColor>) {
         if self.custom_color == color {
             return;

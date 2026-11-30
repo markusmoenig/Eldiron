@@ -27,6 +27,13 @@ pub struct Execution {
 
     /// When true, print a trace of every op before execution.
     pub debug: bool,
+
+    host_budget: Option<HostBudget>,
+}
+
+struct HostBudget {
+    remaining: usize,
+    exceeded: bool,
 }
 
 impl Execution {
@@ -40,6 +47,7 @@ impl Execution {
             time: VMValue::zero(),
             outputs: FxHashMap::default(),
             debug: false,
+            host_budget: None,
         }
     }
 
@@ -57,6 +65,7 @@ impl Execution {
             time: VMValue::zero(),
             outputs: FxHashMap::default(),
             debug: false,
+            host_budget: None,
         }
     }
 
@@ -730,6 +739,12 @@ impl Execution {
 
         match op {
             NodeOp::FunctionCall(arity, total_locals, index) => {
+                if let Some(budget) = &mut self.host_budget
+                    && self.locals_stack.len() >= 64
+                {
+                    budget.exceeded = true;
+                    return;
+                }
                 if self.debug {
                     let name = program
                         .user_functions_name_map
@@ -784,7 +799,21 @@ impl Execution {
                 self.stack.truncate(base);
 
                 loop {
+                    if self
+                        .host_budget
+                        .as_ref()
+                        .is_some_and(|budget| budget.exceeded)
+                    {
+                        break;
+                    }
                     self.execute_host(cond, program, host);
+                    if self
+                        .host_budget
+                        .as_ref()
+                        .is_some_and(|budget| budget.exceeded)
+                    {
+                        break;
+                    }
 
                     let z = self.stack.pop().unwrap();
                     if !z.is_truthy() {
@@ -850,6 +879,13 @@ impl Execution {
             if self.return_value.is_some() {
                 break;
             }
+            if let Some(budget) = &mut self.host_budget {
+                if budget.exceeded || budget.remaining == 0 {
+                    budget.exceeded = true;
+                    break;
+                }
+                budget.remaining -= 1;
+            }
             if self.debug {
                 eprintln!(
                     "[VM] op[{}]: {:?}  stack_depth={}  locals_count={}",
@@ -861,6 +897,30 @@ impl Execution {
             }
             self.execute_op_host(op, program, host);
         }
+    }
+
+    /// Run a host program with a shared instruction and function-call depth limit.
+    /// The host should publish buffered effects only if execution succeeds.
+    pub fn execute_host_bounded<H: HostHandler>(
+        &mut self,
+        code: &[NodeOp],
+        program: &Program,
+        host: &mut H,
+        instructions: usize,
+    ) -> Result<(), &'static str> {
+        self.host_budget = Some(HostBudget {
+            remaining: instructions,
+            exceeded: false,
+        });
+        self.execute_host(code, program, host);
+        if self
+            .host_budget
+            .take()
+            .is_some_and(|budget| budget.exceeded)
+        {
+            return Err("Editor script exceeded its execution budget");
+        }
+        Ok(())
     }
 
     // Push the current locals state when we enter a function.

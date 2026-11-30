@@ -54,7 +54,7 @@ impl MaterialEditorWidget {
                 edit.prepare_paint(ctx, theme);
             }
         }
-        if self.pane == MaterialPane::Tile {
+        if self.pane.has_text_editor() {
             if let Some((_, edit)) = &mut self.source_edit {
                 edit.prepare_paint(ctx, theme);
             }
@@ -106,7 +106,7 @@ impl MaterialEditorWidget {
                 painter.widget(edit)?;
             }
         }
-        if self.pane == MaterialPane::Tile {
+        if self.pane.has_text_editor() {
             if let Some((_, edit)) = &mut self.source_edit {
                 painter.widget(edit)?;
             }
@@ -173,7 +173,7 @@ impl MaterialEditorWidget {
         }
         if let Some((_, edit)) = &mut self.source_edit {
             edit.editor_set_active(
-                active && self.source_focus && self.pane == MaterialPane::Tile,
+                active && self.source_focus && self.pane.has_text_editor(),
                 ctx,
             );
         }
@@ -182,7 +182,7 @@ impl MaterialEditorWidget {
         if self.input_popup.is_some() {
             return None;
         }
-        if self.source_focus && self.pane == MaterialPane::Tile {
+        if self.source_focus && self.pane.has_text_editor() {
             return self
                 .source_edit
                 .as_mut()

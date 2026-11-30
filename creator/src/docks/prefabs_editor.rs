@@ -2346,7 +2346,35 @@ impl PrefabsEditorDock {
     }
 }
 
+#[cfg(all(feature = "native-ui", not(target_arch = "wasm32")))]
+impl PrefabsEditorDock {
+    pub(crate) fn scepter_show_part(
+        &mut self,
+        project: &mut Project,
+        asset: Uuid,
+        part: Uuid,
+        ui: &mut TheUI,
+        ctx: &mut TheContext,
+        server_ctx: &mut CreatorContext,
+    ) {
+        self.close_door_preview(project, asset, server_ctx);
+        self.mode = PrefabEditorMode::Parts;
+        self.selected_part_id = Some(part);
+        self.selected_support_surface_id = None;
+        crate::block_props::select_prefab_part(project, part);
+        self.sync_mode(ui, ctx, project);
+        self.sync_part_tree(ui, ctx, project, asset);
+        ctx.ui.send(TheEvent::Custom(TheId::named("Set Tool"), TheValue::Text("tool.geometry".into())));
+        ctx.ui.send(TheEvent::Custom(TheId::named("Update Geometry Overlay 3D"), TheValue::Empty));
+    }
+}
+
 impl Dock for PrefabsEditorDock {
+    #[cfg(all(feature = "native-ui", not(target_arch = "wasm32")))]
+    fn prefab_editor_dock(&mut self) -> Option<&mut PrefabsEditorDock> {
+        Some(self)
+    }
+
     fn new() -> Self
     where
         Self: Sized,

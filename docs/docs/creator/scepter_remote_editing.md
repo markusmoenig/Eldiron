@@ -23,8 +23,38 @@ Scepter is meant for:
 
 ## Start an AI editing session
 
-Open the project in desktop Creator, then give an AI with local HTTP access the
+Open the **AI** tab in Creator's right sidebar and choose **Continue with
+ChatGPT**. Sign in in your browser and authorize ChatGPT plan usage. If you
+already connected ChatGPT in the Eldiron terminal client, Creator can reuse
+that sign-in when both apps share the same local settings. Choose a model
+that accepts images to let it inspect map renders.
+
+Ask for work anywhere in the active project. For example, “Create an innkeeper,
+give them a greeting, and add them to the inn,” or “Inspect the dungeon tileset
+and import the torch frames as an animation.” Selecting an object before you
+send a prompt gives the assistant extra context.
+
+Creator gives the assistant the full Scepter command catalog and binds its
+calls to the active project tab. It can browse and select project-tree objects,
+discover registered editor actions and tools, edit projects, and inspect map
+renders and tile images. Creator applies edits directly to the open project.
+The AI tab reports applied edits separately from staged previews. Review
+applied changes in the main editor and use **Undo** to revert them. For map
+transactions, Creator brings the affected map back into view alongside the
+Authoring dock. Use **Save** in Creator or ask to save to the current project file.
+ChatGPT receives the prompt and the project details and images used for the task.
+
+The assistant uses typed Creator operations. It has no general shell or host
+filesystem tool. Its editor scripts run with an execution budget and cannot
+import host files. File pickers are available in Creator when an operation
+needs source material from outside the project.
+
+## Connect an external AI or script
+
+Open the project in a desktop build with the Scepter HTTP listener, then give
+an AI with local HTTP access the
 [live Scepter Lorebook](http://127.0.0.1:37687/scepter/lorebook) and your task.
+The sandboxed macOS build provides Scepter inside Creator through the AI tab.
 
 > Use Scepter at http://127.0.0.1:37687/scepter/lorebook. Read the selected
 > sector's description and build it in 2D Iso. Show me a staged preview first.
@@ -681,9 +711,8 @@ so neighboring terrain is preserved.
 
 ## Tiles
 
-Tags and roles help automation choose tiles, but visual control is also
-important. Clients can list tile metadata and later use preview/contact sheet
-commands to choose tiles by appearance.
+`tile.list` finds tiles by role or metadata. `tile.contact_sheet` shows their
+appearance in a PNG with a row and column for each tile ID.
 
 ```json
 {
@@ -694,22 +723,18 @@ commands to choose tiles by appearance.
 }
 ```
 
-Useful tile authoring command groups planned for Scepter include:
-
-```text
-tile.create_from_rgba
-tile.set_meta
-tileset.inspect
-tileset.list_unimported
-tileset.import_batch
-```
-
-These commands are meant to help automate tileset import, tagging, grouping,
-blocking flags, and procedural metadata.
+`tile.create_from_rgba` adds a bitmap tile from inline RGBA8 pixels.
+`tile.set_meta` changes alias, role, blocking, and procedural metadata.
+`tileset.list` and `tileset.inspect` expose source images already in the project.
+`tileset.grid_detect` reports the authored grid and suggests square sizes that
+fit the source. `tileset.list_unimported` pages through remaining cells using
+`next_offset`. `tileset.import_tile`, `tileset.import_anim`, and
+`tileset.import_multi` add tiles to the picker. `tileset.import_batch` applies a
+batch as one undo step.
 
 ## Stored Script Source
 
-These APIs edit source fields, not Behavior Node graphs. Use the Nodes dock to author runtime behavior.
+These APIs edit stored script fields. For Behavior Nodes, use the graph commands described below.
 
 Scepter can read and replace stored script source for:
 
@@ -813,6 +838,36 @@ Patch attributes on a placed character instance:
 ```
 
 JSON values are converted to TOML values. Use `remove` to delete keys.
+
+## Behavior and Entity Nodes
+
+Use `graph.owners` to find the world, region, area, instance, character,
+and item graphs. Call `graph.get` with the owner to inspect its branches,
+node catalog, events, and current document. The response includes the IDs
+for addressing nodes, ports, and rows. Use `graph.open` to show a branch in
+Creator without editing it.
+
+`graph.add_node` instantiates a catalog definition. Adding a Behavior trigger
+opens its new branch. Use `graph.edit` to batch connections, moves, control
+values, node removals, and branch edits. For a control value, copy the tagged
+value from `graph.get` and change the value inside it. An updated branch
+appears in the Nodes dock. Use the regular Undo/Redo controls there, or call
+`graph.undo` and `graph.redo` for that owner and branch.
+
+## Screens and Prefabs
+
+Use `map.get` with a screen or prefab ID to inspect its editor map.
+`map.select` selects its map elements for the normal Creator tools and
+actions. Screen widget IDs are the sectors' `creator_id` values.
+`screen.edit` batches screen settings and widget creation, layout, source
+tiles, TOML, and removal. Each applied batch is one project Undo step.
+
+`prefab.edit` batches changes to a prefab's geometry, parts, and support
+surfaces. Mesh edits include vertex movement, face pushes, edge splitting,
+and source tile assignment. `prefab.graph.get` lists parts and reads one part's
+node graph. Use `prefab.graph.edit` for catalog nodes, connections, and
+control values. Valid prefab edits appear in the Prefabs editor and use
+project Undo/Redo. Graph edits compile into the runtime prefab.
 
 ## Undo And Redo
 

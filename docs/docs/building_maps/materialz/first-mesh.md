@@ -64,6 +64,8 @@ A wall may use inline **PBR Material** or a **Material Texture** referencing a p
 
 Changing the project material updates all meshes that use it. Creating a recipe copy does not automatically copy every shared material dependency.
 
+To share a mesh between projects, open its **Recipe** tab and choose **Copy Recipe**. In the destination's **Meshes** workspace, choose **Edit mesh**, open **Recipe**, paste the text, and choose **Import as New**. The copied recipe includes editable snapshots of linked geometry and textures. Inline surface colors use the closest available destination palette slots.
+
 ## Make a useful variation
 
 Create **Repeated posts** in the browser. Change count and spacing. Inspect its Repeat operation and the footprint attached before it. Repeat copies the post geometry, material and footprint together. This is a good starting point for railings or an open fence.

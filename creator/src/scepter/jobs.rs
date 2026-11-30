@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -23,11 +23,18 @@ pub struct Job {
     retained: AtomicUsize,
     state: Mutex<State>,
     changed: Condvar,
+    cancel_requested: Option<Arc<AtomicBool>>,
 }
 impl Job {
     #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::with_storage(Arc::new(AtomicUsize::new(0)), 0)
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    pub(crate) fn for_assistant(cancel_requested: Arc<AtomicBool>) -> Self {
+        let mut job = Self::with_storage(Arc::new(AtomicUsize::new(0)), 0);
+        job.cancel_requested = Some(cancel_requested);
+        job
     }
     fn with_storage(storage: Arc<AtomicUsize>, payload_size: usize) -> Self {
         Self {
@@ -35,11 +42,25 @@ impl Job {
             retained: AtomicUsize::new(payload_size),
             state: Mutex::new(State::Queued),
             changed: Condvar::new(),
+            cancel_requested: None,
         }
+    }
+    pub(crate) fn is_cancel_requested(&self) -> bool {
+        self.cancel_requested
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Acquire))
+    }
+    pub(crate) fn is_assistant(&self) -> bool {
+        self.cancel_requested.is_some()
     }
     pub fn begin(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         if matches!(*state, State::Queued) {
+            if self.is_cancel_requested() {
+                *state = State::Cancelled(Instant::now());
+                self.changed.notify_all();
+                return false;
+            }
             *state = State::Running;
             true
         } else {

@@ -358,7 +358,7 @@ impl MaterialEditorWidget {
             } else {
                 "Row Input"
             },
-            "Tile",
+            "Recipe",
         ]
         .into_iter()
         .enumerate()
@@ -366,7 +366,7 @@ impl MaterialEditorWidget {
             let selected = (index == 0 && self.pane == MaterialPane::Properties)
                 || (index == 1 && self.pane == MaterialPane::Sources)
                 || (index == 2 && self.pane == MaterialPane::RowInput)
-                || (index == 3 && self.pane == MaterialPane::Tile);
+                || (index == 3 && self.pane.has_text_editor());
             let area = l.pane_tab(index);
             p.round_rect(area, 4., if selected { theme.control } else { theme.body });
             if selected {
@@ -728,6 +728,33 @@ impl MaterialEditorWidget {
                     11.,
                     theme.muted,
                 );
+            }
+        } else if self.pane == MaterialPane::Recipe {
+            let hint = match &self.recipe {
+                Some(Err(error)) => error.as_str(),
+                _ if self.view.geometry => "Copy the whole mesh or paste one to import.",
+                _ => "Copy the full recipe or paste one to apply.",
+            };
+            p.text(
+                rect(10., l.editor_bottom + 30., l.width - 20., 18.),
+                hint,
+                11.,
+                theme.muted,
+            );
+            p.round_rect(source_area, 3., theme.body);
+            let apply = if self.view.geometry { "Import as New" } else { "Apply Recipe" };
+            for (i, label) in ["Copy Recipe", apply, "Operation…"].into_iter().enumerate() {
+                if i == 2 && !self.selected().is_some_and(|op| op.source.is_some()) {
+                    continue;
+                }
+                let area = self.recipe_action_rect(i);
+                p.round_rect(area, 3., theme.control);
+                let color = if i == 0 && !matches!(self.recipe, Some(Ok(_))) {
+                    theme.muted
+                } else {
+                    theme.text
+                };
+                centered_text(p, area, label, 10.5, color);
             }
         } else if self.pane == MaterialPane::Tile {
             p.text(

@@ -8,6 +8,7 @@ mod tests;
 
 use super::provider::Provider;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+pub use inference::{ResponsesClient, ResponsesOutput};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::{
@@ -147,6 +148,10 @@ impl Manager {
         })
     }
     pub fn provider(&self) -> Result<Arc<dyn Provider>, String> {
+        Ok(Arc::new(self.responses_client()?))
+    }
+
+    pub fn responses_client(&self) -> Result<ResponsesClient, String> {
         let account = self
             .selected()?
             .ok_or("Continue with ChatGPT to sign in first.")?;
@@ -164,11 +169,11 @@ impl Manager {
         let model = account
             .model
             .ok_or("Fetch ChatGPT models and select one first.")?;
-        Ok(Arc::new(inference::ChatGptProvider {
+        Ok(ResponsesClient {
             manager: self.clone(),
             account: account.id,
             model,
-        }))
+        })
     }
     /// Opens the system browser. A new registration is made only on explicit Add account.
     pub fn sign_in(&self, new_account: bool, cancel: &AtomicBool) -> Result<AccountInfo, String> {

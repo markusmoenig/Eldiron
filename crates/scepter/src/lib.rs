@@ -4,10 +4,12 @@
 //! Eldrin automation, JSON-RPC, CLI tools, and AI integrations should all be
 //! adapters over these command and Lorebook definitions.
 
+mod authoring;
 mod command;
 mod lorebook;
 mod plan;
 
+pub use authoring::*;
 pub use command::*;
 pub use lorebook::*;
 pub use plan::*;

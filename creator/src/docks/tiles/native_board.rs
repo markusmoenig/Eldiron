@@ -275,11 +275,10 @@ impl TilesDock {
             self.native_source(&mut board, project, size, rect, placement.source, 1.);
         }
         if tab == self.active_tab
-            && let Some((preview_tab, pos)) = self.drag_drop_cell
-            && preview_tab == tab
-            && let Some((_, source, _, _)) = self.drag_item
+            && let Some(drag) = self.drag_item.filter(|drag| drag.tab == tab)
+            && let Some(pos) = drag.drop_cell
         {
-            let span = self.source_span(project, source);
+            let span = self.source_span(project, drag.source);
             let rect = Vec4::new(
                 pos.x * cell - offset.x,
                 pos.y * cell - offset.y,
@@ -287,7 +286,7 @@ impl TilesDock {
                 span.y * cell,
             );
             board.border(clip(size, rect, 2), [220, 220, 220, 255]);
-            self.native_source(&mut board, project, size, rect, source, 0.55);
+            self.native_source(&mut board, project, size, rect, drag.source, 0.55);
         }
         self.placements[tab] = placements;
         board
@@ -456,13 +455,13 @@ pub(super) fn reference_cases() -> Vec<(&'static str, Arc<dyn RenderViewPaintSou
             } else {
                 ids[1]
             };
-            dock.drag_item = Some((
-                0,
-                TileSource::SingleTile(ghost_id),
-                Vec2::zero(),
-                Vec2::zero(),
-            ));
-            dock.drag_drop_cell = Some((0, Vec2::new(1, 1)));
+            dock.drag_item = Some(TileDrag {
+                tab: 0,
+                source: TileSource::SingleTile(ghost_id),
+                start_cell: Vec2::zero(),
+                origin: Vec2::zero(),
+                drop_cell: Some(Vec2::new(1, 1)),
+            });
         }
         let source: Arc<dyn RenderViewPaintSource> = Arc::new(dock.native_board(&project, 0, size));
         let mut reference = TheRGBABuffer::new(TheDim::sized(size.x, size.y));

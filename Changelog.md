@@ -1,3 +1,16 @@
+# Eldiron v0.96.2
+
+## New Features
+
+- Added an **AI** tab to Creator. Connect ChatGPT to the open project through Creator's built-in Scepter API. The assistant can inspect rendered map previews and edit maps, Behavior and Entity Nodes, screens, and prefabs. Edits appear in the editor and use normal Undo.
+- Added copy and paste for complete MaterialZ material and mesh recipes in the **Recipe** tab. Copy a recipe to another project with the geometry, textures, and image data it uses.
+
+## Bug Fixes
+
+- Fixed bottom-row tiles moving when clicked in the Tile Picker. Clicking selects the tile, and reordering starts when you drag it.
+
+---
+
 # Eldiron v0.96.1
 
 ## New Features

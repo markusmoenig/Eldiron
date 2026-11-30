@@ -1191,6 +1191,11 @@ impl NodesDock {
     }
 }
 impl Dock for NodesDock {
+    #[cfg(feature = "native-ui")]
+    fn nodes_dock(&mut self) -> Option<&mut NodesDock> {
+        Some(self)
+    }
+
     fn new() -> Self {
         Self {
             #[cfg(feature = "native-ui")]

@@ -442,6 +442,11 @@ impl EditorController {
                 crate::text::font_family(options.family).into_owned(),
             ));
             styles.insert(StyleProperty::FontSize(size));
+            styles.insert(StyleProperty::OverflowWrap(if width.is_some() {
+                parley::OverflowWrap::Anywhere
+            } else {
+                parley::OverflowWrap::Normal
+            }));
             styles.insert(StyleProperty::LineHeight(
                 options
                     .line_height

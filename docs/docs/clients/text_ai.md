@@ -6,7 +6,7 @@ The terminal client can interpret natural language while using the existing text
 runtime. Rooms, connections, characters, items, input mappings, rules and behavior
 remain authored through the normal Creator tools. No additional map model is
 required. AI support is enabled through the shared crate’s optional `text-ai`
-feature, which the terminal enables; the Creator does not require it.
+feature. Desktop Creator uses the same ChatGPT sign-in for its AI sidebar.
 
 ## Start with ordinary text play
 

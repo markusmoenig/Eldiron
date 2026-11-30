@@ -1,5 +1,7 @@
 use crate::Embedded;
 use crate::prelude::*;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub(crate) mod ai;
 #[cfg(test)]
 #[path = "editor/benchmark_stress.rs"]
 mod benchmark_stress;
@@ -11,11 +13,25 @@ mod scepter_authoring;
 #[cfg(not(target_arch = "wasm32"))]
 mod scepter_context;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod scepter_graph;
+#[cfg(not(target_arch = "wasm32"))]
 mod scepter_map;
+#[cfg(not(target_arch = "wasm32"))]
+mod scepter_map_target;
+#[cfg(not(target_arch = "wasm32"))]
+mod scepter_screen;
+#[cfg(not(target_arch = "wasm32"))]
+mod scepter_sectors;
 #[cfg(not(target_arch = "wasm32"))]
 mod scepter_preview;
 #[cfg(not(target_arch = "wasm32"))]
+mod scepter_prefab;
+#[cfg(not(target_arch = "wasm32"))]
+mod scepter_project;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod scepter_staging;
+#[cfg(not(target_arch = "wasm32"))]
+mod scepter_tiles;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::scepter::{ScepterEvent, ScepterRegionRequest, ScepterService};
 #[cfg(all(
@@ -492,6 +508,8 @@ pub struct Editor {
     application_wake: Option<theframework::platform::ApplicationWake>,
     update_tracker: UpdateTracker,
     event_receiver: Option<Receiver<TheEvent>>,
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    ai: ai::AiPane,
     #[cfg(not(target_arch = "wasm32"))]
     scepter_service: Option<ScepterService>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -5764,11 +5782,6 @@ impl Editor {
             });
         }
 
-        let default_map = Map::default();
-        let map = self
-            .documents.project
-            .get_map(&self.server_ctx.shared)
-            .unwrap_or(&default_map);
         let actions = self.server_ctx.actions.read();
         let entries: Vec<serde_json::Value> = actions
             .actions
@@ -5781,7 +5794,8 @@ impl Editor {
                 {
                     return None;
                 }
-                let applicable = action.is_applicable(map, ctx, &self.server_ctx);
+                let applicable = action.map_scope().map(&self.documents.project, &self.server_ctx)
+                    .is_some_and(|map| action.is_applicable(map, ctx, &self.server_ctx));
                 if command.applicable_only && !applicable {
                     return None;
                 }
@@ -5795,6 +5809,7 @@ impl Editor {
                     "palette_slot": descriptor.group.palette_slot(),
                     "role": action.role().id(),
                     "applicable": applicable,
+                    "parameters_toml": crate::actions::nodeui_to_toml(&action.params()),
                     "selected": self.server_ctx.shared.curr_action_id == Some(action.id().uuid),
                     "accelerator": action.accel().map(|accelerator| accelerator.description()),
                 }))
@@ -5848,10 +5863,18 @@ impl Editor {
     fn scepter_run_action_script(
         &mut self,
         command: ActionRunScript,
+        assistant: bool,
         ui: &mut TheUI,
         ctx: &mut TheContext,
     ) -> serde_json::Value {
-        match self.execute_eldrin_action_script(&command.source, ui, ctx) {
+        let result = if assistant {
+            crate::actionscript::collect_assistant_editor_requests(&command.source).and_then(|requests| {
+                self.sidebar.execute_editor_requests(&requests, ui, ctx, &mut self.documents.project, &mut self.server_ctx)
+            })
+        } else {
+            self.execute_eldrin_action_script(&command.source, ui, ctx)
+        };
+        match result {
             Ok(executed) => serde_json::json!({
                 "ok": true,
                 "command": "action.run_script",
@@ -6256,11 +6279,14 @@ impl Editor {
                     .collect::<Vec<_>>();
                 let bbox = sector.bounding_box(&region.map);
                 let center = sector.center(&region.map);
+                let authoring = crate::docks::authoring::sector_authoring(sector);
 
                 serde_json::json!({
                     "id": sector.id,
                     "creator_id": sector.creator_id.to_string(),
                     "name": sector.name,
+                    "authoring_title": crate::docks::authoring::authoring_field(authoring.as_ref(), "title"),
+                    "description": crate::docks::authoring::authoring_field(authoring.as_ref(), "description"),
                     "layer": sector.layer,
                     "linedefs": sector.linedefs,
                     "polygon": polygon,
@@ -6535,12 +6561,16 @@ impl Editor {
                 *procedural_sectors.entry(kind).or_default() += 1;
             }
 
-            if !sector.name.is_empty() {
+            let authoring = crate::docks::authoring::sector_authoring(sector);
+            let authoring_title = crate::docks::authoring::authoring_field(authoring.as_ref(), "title");
+            if !sector.name.trim().is_empty() || authoring_title.is_some() {
                 let bbox = sector.bounding_box(&region.map);
                 let center = sector.center(&region.map);
                 named_sectors.push(serde_json::json!({
                     "id": sector.id,
                     "name": sector.name,
+                    "authoring_title": authoring_title,
+                    "description": crate::docks::authoring::authoring_field(authoring.as_ref(), "description"),
                     "layer": sector.layer,
                     "bbox": {
                         "min": [bbox.min.x, bbox.min.y],
@@ -6676,11 +6706,11 @@ impl Editor {
                 let max_x_i = max_x.ceil() as i32;
                 let min_y_i = min_y.floor() as i32;
                 let max_y_i = max_y.ceil() as i32;
-                let width = (max_x_i - min_x_i).max(0) as usize;
-                let height = (max_y_i - min_y_i).max(0) as usize;
-                let mut grid = vec![vec![' '; width]; height];
+                let width = max_x_i.abs_diff(min_x_i) as usize;
+                let height = max_y_i.abs_diff(min_y_i) as usize;
 
-                if width <= 100 && height <= 100 {
+                let rows = if width <= 100 && height <= 100 {
+                    let mut grid = vec![vec![' '; width]; height];
                     for sector in &region.map.sectors {
                         let bbox = sector.bounding_box(&region.map);
                         let ch = self.scepter_source_overview_char(
@@ -6725,9 +6755,6 @@ impl Editor {
                             *cell = if item.name == "Door" { 'D' } else { 'i' };
                         }
                     }
-                }
-
-                let rows = if width <= 100 && height <= 100 {
                     grid.into_iter()
                         .map(|row| row.into_iter().collect::<String>())
                         .collect::<Vec<_>>()
@@ -6856,6 +6883,12 @@ impl Editor {
                 .find(|tile| tile.alias.eq_ignore_ascii_case(alias))
         {
             return Ok(tile.id);
+        }
+        if let Some(alias) = &selector.alias
+            && selector.role.is_none() && selector.kind.is_none() && selector.style.is_none()
+            && selector.tags.is_empty()
+        {
+            return Err(format!("tile alias not found: {alias}"));
         }
 
         let role = selector
@@ -7957,6 +7990,8 @@ impl Editor {
             application_wake: None,
             update_tracker: UpdateTracker::new(),
             event_receiver: None,
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            ai: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             scepter_service: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -8681,6 +8716,10 @@ impl TheTrait for Editor {
             .procedural_material
             .update(ui, ctx, &mut self.documents.project, &mut self.server_ctx);
         profile.lap("materials");
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        {
+            redraw |= self.update_ai(ui, ctx);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.scepter_observe(false, ui);
 
@@ -10149,6 +10188,11 @@ impl TheTrait for Editor {
             let event = deferred_input::decode(event, ui, ctx);
             #[cfg(feature = "native-render")]
             self.synchronize_native_document();
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            if self.handle_ai_event(&event, ui, ctx) {
+                redraw = true;
+                continue;
+            }
             if self.appearance_workspace.handle_event(
                 &event,
                 &mut self.documents.project,
@@ -11473,13 +11517,15 @@ impl TheTrait for Editor {
                         );
                     } else if id.name == "Undo" || id.name == "Redo" {
                         let mut refresh_action_ui = false;
+                        let keep_authoring_focus = crate::docks::authoring::editor_has_focus(ctx)
+                            && self.server_ctx.docks.read().dock == "Authoring";
                         if ui.focus_widget_supports_undo_redo(ctx) {
                             if id.name == "Undo" {
                                 ui.undo(ctx);
                             } else {
                                 ui.redo(ctx);
                             }
-                        } else if self.server_ctx.docks.read().current_dock_supports_undo() {
+                        } else if self.server_ctx.docks.read().uses_dock_history(ctx) {
                             if id.name == "Undo" {
                                 self.server_ctx.docks.write().undo(
                                     ui,
@@ -11510,7 +11556,9 @@ impl TheTrait for Editor {
                         // Keep action list and TOML params in sync only when project/dock state changed.
                         if refresh_action_ui {
                             // Drop focus to avoid stale focused text-edit state surviving toolbar rebuilds.
-                            ctx.ui.clear_focus();
+                            if !keep_authoring_focus {
+                                ctx.ui.clear_focus();
+                            }
                             ctx.ui.send(TheEvent::Custom(
                                 TheId::named("Update Action List"),
                                 TheValue::Empty,

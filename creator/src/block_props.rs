@@ -186,6 +186,16 @@ pub fn begin_prefab_editor(project: &mut Project, asset_id: Uuid) -> Result<(), 
         .entry(asset_id)
         .or_insert_with(|| shared::prefab_graph::PrefabGraphs::import(asset));
     graphs.reconcile(asset);
+    let (map, part_by_object) = prefab_source_map(asset);
+    project.prefab_editor_map = Some(map);
+    project.prefab_editor_part_by_object = part_by_object;
+    project.block_prop_paint.entry(asset_id).or_default();
+    Ok(())
+}
+
+pub(crate) fn prefab_source_map(
+    asset: &rusterix::BlockPropAsset,
+) -> (Map, IndexMap<Uuid, Uuid>) {
     let mut map = Map::default();
     map.name = asset.name.clone();
     map.properties
@@ -199,10 +209,7 @@ pub fn begin_prefab_editor(project: &mut Project, asset_id: Uuid) -> Result<(), 
     }
     map.clear_selection();
     map.update_surfaces();
-    project.prefab_editor_map = Some(map);
-    project.prefab_editor_part_by_object = part_by_object;
-    project.block_prop_paint.entry(asset_id).or_default();
-    Ok(())
+    (map, part_by_object)
 }
 
 /// Returns a stable orbit target and distance that frames the isolated asset.

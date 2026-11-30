@@ -20,5 +20,8 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<!-- The ChatGPT sign-in callback listens on a temporary loopback port. -->
+	<key>com.apple.security.network.server</key>
+	<true/>
 </dict>
 </plist>

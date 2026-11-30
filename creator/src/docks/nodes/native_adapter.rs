@@ -2,8 +2,12 @@
 //! source effects; it does not draw a graph or read back a displayed image.
 #[path = "native_clipboard.rs"]
 mod clipboard;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "native_scepter.rs"]
+mod scepter;
 pub(super) type PendingClipboard = clipboard::Pending;
 use super::*;
+use crate::docks::graph_edit::remove_nodes as remove_native_nodes;
 use native_view::{NativeNodePanels, NativeNodesView};
 use shared::graph_authoring::{NodeGraphKind, NodeSourceKey};
 use std::sync::{Arc, Mutex};
@@ -619,19 +623,6 @@ impl NodesDock {
         false
     }
 }
-fn remove_native_nodes(document: &mut GraphDocument, nodes: &std::collections::HashSet<GraphId>) {
-    let ports: std::collections::HashSet<_> = document
-        .nodes
-        .iter()
-        .filter(|node| nodes.contains(&node.id))
-        .flat_map(|node| node.ports.iter().map(|port| port.id))
-        .collect();
-    document.nodes.retain(|node| !nodes.contains(&node.id));
-    document
-        .connections
-        .retain(|wire| !ports.contains(&wire.from) && !ports.contains(&wire.to));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +632,59 @@ mod tests {
         text_edit::EditorClipboard,
         theui::paint::{UiImageResources, UiPaintError},
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn assistant_authoring_nodes_share_the_dock_history() {
+        use crate::editor::scepter_graph::GraphAction;
+        use eldiron_scepter::{GraphAddNode, GraphEdit, GraphOperation, GraphTarget};
+        use serde_json::json;
+
+        let mut f = Fixture::new();
+        let target = GraphTarget { owner: "behavior/world".into(), branch: None };
+        let (changed, active) = f.dock.scepter_graph_action(
+            &mut f.project, ProjectContext::WorldCode,
+            GraphAction::Add(GraphAddNode { target: target.clone(), definition: "random_chance".into(), position:[750., 85.] }),
+            &mut f.ui, &mut f.ctx, &f.server.reference,
+        ).unwrap();
+        assert!(changed);
+        let node = active["selected_node"].as_str().unwrap().to_owned();
+        let target = GraphTarget { branch: active["branch"].as_str().map(str::to_owned), ..target };
+        let after_add = f.project.node_graphs[&target.owner].clone();
+        let move_node = GraphOperation::MoveNode { node: node.clone(), position:[770., 100.] };
+        let rejected = f.dock.scepter_graph_action(
+            &mut f.project, ProjectContext::WorldCode,
+            GraphAction::Edit(GraphEdit { target: target.clone(), edits:vec![
+                move_node.clone(),
+                GraphOperation::SetValue { node:node.clone(), row:"missing".into(), value:json!({"Text":"bad"}) },
+            ] }),
+            &mut f.ui, &mut f.ctx, &f.server.reference,
+        );
+        assert!(rejected.is_err());
+        assert_eq!(f.project.node_graphs[&target.owner], after_add);
+        f.dock.scepter_graph_action(
+            &mut f.project, ProjectContext::WorldCode,
+            GraphAction::Edit(GraphEdit { target: target.clone(), edits:vec![move_node] }),
+            &mut f.ui, &mut f.ctx, &f.server.reference,
+        ).unwrap();
+        assert_ne!(f.project.node_graphs[&target.owner], after_add);
+        assert_eq!(f.dock.doc.nodes.iter().find(|n| n.id.to_string() == node).unwrap().position, [770., 100.]);
+        f.dock.undo(&mut f.ui, &mut f.ctx, &mut f.project, &mut f.server);
+        assert_eq!(f.project.node_graphs[&target.owner], after_add);
+
+        let context = ProjectContext::CharacterData(f.character);
+        let entity = GraphTarget { owner: format!("entity/character/{}", f.character), branch:None };
+        let source = f.dock.scepter_graph_get(&f.project, context, entity.clone()).unwrap();
+        let entity = GraphTarget { branch: source["branch"].as_str().map(str::to_owned), ..entity };
+        f.dock.scepter_graph_action(
+            &mut f.project, context,
+            GraphAction::Add(GraphAddNode { target:entity.clone(), definition:"entity_attribute".into(), position:[330., 80.] }),
+            &mut f.ui, &mut f.ctx, &f.server.reference,
+        ).unwrap();
+        assert!(f.dock.doc.nodes.iter().any(|node| node.definition.as_deref() == Some("entity_attribute")));
+        f.dock.undo(&mut f.ui, &mut f.ctx, &mut f.project, &mut f.server);
+        assert!(!f.dock.doc.nodes.iter().any(|node| node.definition.as_deref() == Some("entity_attribute")));
+    }
+
     struct NoImages;
     impl UiImageResources for NoImages {
         fn image(

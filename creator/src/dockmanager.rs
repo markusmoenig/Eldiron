@@ -159,10 +159,12 @@ impl DockManager {
         }
     }
 
-    fn restore_normal_split(&self, ui: &mut TheUI) {
+    fn restore_normal_split(&self, ui: &mut TheUI, ctx: &mut TheContext) {
         if let Some(layout) = ui.get_sharedvlayout("Shared VLayout") {
             layout.set_shared_ratio(self.normal_split_ratio);
             layout.set_mode(TheSharedVLayoutMode::Shared);
+            ctx.ui.invalidate_layout();
+            ctx.ui.invalidate_paint();
         }
     }
 
@@ -587,6 +589,8 @@ impl DockManager {
         } else if let Some(layout) = ui.get_sharedvlayout("Shared VLayout") {
             layout.set_mode(TheSharedVLayoutMode::Bottom);
             self.state = DockManagerState::Maximized;
+            ctx.ui.invalidate_layout();
+            ctx.ui.invalidate_paint();
         }
         self.sync_size_controls(ui, ctx);
     }
@@ -661,9 +665,7 @@ impl DockManager {
                 if let Some(stack) = ui.get_stack_layout("Editor Stack") {
                     stack.set_index(0);
                 }
-                self.restore_normal_split(ui);
-                ctx.ui.invalidate_layout();
-                ctx.ui.invalidate_paint();
+                self.restore_normal_split(ui, ctx);
                 self.state = DockManagerState::Minimized;
 
                 // Editor-only docks have no corresponding lower canvas. Put
@@ -676,7 +678,7 @@ impl DockManager {
                     self.editor_index = self.editor_canvases.get(&self.dock).copied();
                 }
             } else {
-                self.restore_normal_split(ui);
+                self.restore_normal_split(ui, ctx);
                 self.state = DockManagerState::Minimized;
             }
 
@@ -771,6 +773,11 @@ impl DockManager {
     /// Returns true if the current dock (either the editor dock or the normal dock) supports undo.
     pub fn current_dock_supports_undo(&self) -> bool {
         self.supports_undo
+    }
+
+    pub fn uses_dock_history(&self, ctx: &TheContext) -> bool {
+        self.current_dock_supports_undo()
+            && (self.dock != "Authoring" || crate::docks::authoring::editor_has_focus(ctx))
     }
 
     /// Sets the undo support.

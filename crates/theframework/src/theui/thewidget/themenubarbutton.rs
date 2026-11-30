@@ -266,7 +266,7 @@ impl TheWidget for TheMenubarButton {
                 self.dim.height,
             );
             let border = *style.theme().color(border_role);
-            draw_button_chrome(buffer, bounds, paint_role, border, style, ctx);
+            draw_button_chrome(buffer, bounds, paint_role, border, None, style, ctx);
             shrinker.shrink(1);
         }
 

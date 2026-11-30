@@ -20,6 +20,7 @@ pub(crate) mod map_composition;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_source;
 pub(crate) mod palette;
+pub(crate) mod recipe_text;
 pub(crate) mod pixel_style;
 mod row_inputs;
 #[cfg(feature = "native-render")]
@@ -1411,6 +1412,42 @@ impl ProceduralMaterialEditor {
         ctx.ui
             .send(TheEvent::SetStatusText(TheId::empty(), text.into()));
     }
+    fn apply_recipe(
+        &mut self,
+        text: &str,
+        ui: &mut TheUI,
+        ctx: &mut TheContext,
+        project: &mut Project,
+        server: &mut CreatorContext,
+    ) -> Result<(), String> {
+        let id = self.tile
+            .filter(|id| project.procedural_materials.contains_key(id))
+            .unwrap_or_else(Uuid::new_v4);
+        let bundle = recipe_text::import(text, id, project)?;
+        if let Some(before) = project.procedural_materials.get_mut(&id) {
+            if *before != bundle {
+                let before = std::mem::replace(before, bundle.clone());
+                server.history.write().add_undo(
+                    ProjectUndoAtom::ProceduralMaterialEdit(id, before, bundle),
+                    ctx,
+                );
+            }
+        } else {
+            let before = Box::new(project.clone());
+            project.procedural_materials.insert(id, bundle);
+            project.ensure_material_tiles();
+            server.history.write().add_undo(
+                ProjectUndoAtom::TilePickerEdit(before, Box::new(project.clone())),
+                ctx,
+            );
+            refresh_tiles(ctx);
+            server.shared.curr_tile_id = Some(id);
+            server.shared.curr_tile_source = Some(rusterix::TileSource::SingleTile(id));
+            self.open(id, ui, ctx, project);
+        }
+        Ok(())
+    }
+
     fn open(&mut self, id: Uuid, ui: &mut TheUI, ctx: &mut TheContext, project: &Project) {
         self.mesh_material = false;
         self.composition_parents.clear();
@@ -1519,6 +1556,7 @@ impl ProceduralMaterialEditor {
             .get_widget(EDITOR)
             .and_then(|w| w.as_any().downcast_mut::<MaterialEditorWidget>())
         {
+            widget.set_recipe(None);
             widget.set_view(MaterialEditorView {
                 title: "Select a procedural tile".into(),
                 ..Default::default()
@@ -1841,6 +1879,26 @@ impl ProceduralMaterialEditor {
                     .map(|w| w.take_commands())
                     .unwrap_or_default();
                 for command in commands {
+                    match &command {
+                        MaterialEditorCommand::InspectRecipe => {
+                            if let Some(widget) = ui.get_widget(EDITOR)
+                                .and_then(|w| w.as_any().downcast_mut::<MaterialEditorWidget>())
+                            {
+                                widget.set_recipe(self.asset.as_ref().map(|asset|
+                                    recipe_text::export(asset, project)
+                                ));
+                            }
+                            continue;
+                        }
+                        MaterialEditorCommand::ApplyRecipe(text) => {
+                            match self.apply_recipe(text, ui, ctx, project, server) {
+                                Ok(()) => Self::status(ui, ctx, "Applied MZ recipe."),
+                                Err(error) => Self::status(ui, ctx, error),
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
                     if let MaterialEditorCommand::ChooseImage { operation, source } = &command {
                         if source == "@import" {
                             if let Some(tile) = self.tile {
@@ -2126,6 +2184,9 @@ impl ProceduralMaterialEditor {
                 .and_then(|w| w.as_any().downcast_mut::<MaterialEditorWidget>())
             {
                 widget.set_view(view);
+                if widget.showing_recipe() {
+                    widget.set_recipe(Some(recipe_text::export(asset, project)));
+                }
             }
         }
     }
@@ -2559,6 +2620,7 @@ impl ProceduralMaterialEditor {
                         .get_widget(EDITOR)
                         .and_then(|w| w.as_any().downcast_mut::<MaterialEditorWidget>())
                     {
+                        widget.set_recipe(None);
                         widget.set_view(MaterialEditorView {
                             title: "Material unavailable".into(),
                             ..Default::default()
@@ -4104,6 +4166,35 @@ material "surface" called "Wall Bricks"
     fn ui_fixture() -> (TheUI, TheContext) {
         workspace_ui(1024, 768)
     }
+    #[test]
+    fn applying_material_recipe_text_preserves_the_tile_and_uses_project_undo() {
+        let (mut ui, mut ctx) = ui_fixture();
+        let mut project = Project::default();
+        let id = Uuid::new_v4();
+        let original = starter(id).unwrap().save().unwrap();
+        project.procedural_materials.insert(id, original.clone());
+        project.ensure_material_tiles();
+        let mut server = CreatorContext::default();
+        let mut host = ProceduralMaterialEditor::default();
+        host.open(id, &mut ui, &mut ctx, &project);
+        assert!(host.apply_recipe("not a recipe", &mut ui, &mut ctx, &mut project, &mut server).is_err());
+        assert!(!server.history.read().has_undo());
+        assert_eq!(project.procedural_materials[&id], original);
+        host.apply_recipe(
+            "project 1\nmaterial \"replacement\" called \"Pasted\"\n  mode pbr\n  row \"paint\"\n    use \"Color\" id \"color\"\n  output base color from row \"paint\" xyz",
+            &mut ui,
+            &mut ctx,
+            &mut project,
+            &mut server,
+        ).unwrap();
+        assert!(project.tiles.contains_key(&id));
+        let bundle = &project.procedural_materials[&id];
+        assert_eq!(EditableMaterialAsset::reopen(bundle).unwrap().selected_material, "replacement");
+        server.history.write().undo(&mut server, &mut project, &mut ui, &mut ctx);
+        assert_eq!(project.procedural_materials[&id], original);
+        assert!(!server.history.read().has_undo());
+    }
+
     #[test]
     fn library_selector_uses_the_pbr_editor_and_returns_to_the_map_tile() {
         let (mut ui, mut ctx) = ui_fixture();

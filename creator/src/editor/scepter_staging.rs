@@ -42,10 +42,19 @@ impl Editor {
         ctx: &mut TheContext,
     ) -> bool {
         let _permit = edit.permit;
+        if edit.job.is_cancel_requested() {
+            edit.job.finish(json!({"ok":false,"error":"Transaction cancelled before publication"}));
+            return false;
+        }
         let revision = self.scepter_revision();
         let session = self.scepter_session();
         if revision != edit.revision || session != edit.session {
-            edit.job.finish(json!({"ok":false,"http_status":409,"error":"Project changed while the transaction was preparing; inspect before retrying","session":session,"revision":revision}));
+            let session_changed = session != edit.session;
+            edit.job.finish(super::scepter_authoring::project_conflict(
+                session,
+                revision,
+                session_changed,
+            ));
             return false;
         }
         let (mut staged, results) = match edit.result {
@@ -63,7 +72,7 @@ impl Editor {
         }
         let selection_changed = self.scepter_view(ui)["selection"] != edit.selection;
         preserve_view(&self.documents.project, &mut staged, selection_changed);
-        let mut result = self.scepter_commit(*staged, results, ui, ctx);
+        let mut result = self.scepter_commit(*staged, results, edit.job.is_assistant(), ui, ctx);
         result["ok"] = json!(true);
         result["session"] = json!(session);
         result["revision"] = json!(self.scepter_revision());

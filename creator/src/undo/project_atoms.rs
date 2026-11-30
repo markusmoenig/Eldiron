@@ -7,6 +7,7 @@ use theframework::prelude::*;
 #[derive(Clone, Debug)]
 pub enum ProjectUndoAtom {
     MapEdit(ProjectContext, Box<Map>, Box<Map>),
+    ScreenEdit(Uuid, Box<Screen>, Box<Screen>),
     RegionEdit(ProjectContext, Box<Region>, Box<Region>),
     RegionPaintEdit(ProjectContext, Uuid, Box<IsoPaintLayer>, Box<IsoPaintLayer>),
     PrefabPaintEdit(ProjectContext, Uuid, Box<IsoPaintLayer>, Box<IsoPaintLayer>),
@@ -107,6 +108,42 @@ impl ProjectUndoAtom {
             ));
             ctx.ui.invalidate_paint();
         }
+    }
+
+    fn apply_screen_edit(
+        project: &mut Project,
+        ui: &mut TheUI,
+        ctx: &mut TheContext,
+        server_ctx: &mut CreatorContext,
+        id: Uuid,
+        screen: &Screen,
+    ) {
+        let Some(current) = project.screens.get_mut(&id) else { return };
+        current.settings.clone_from(&screen.settings);
+        let revision = current.map.changed.max(screen.map.changed).wrapping_add(1);
+        current.map = screen.map.clone();
+        current.map.changed = revision;
+        current.map.clear_temp();
+        if let Some(tree) = ui.get_tree_layout("Project Tree")
+            && let Some(node) = tree.get_node_by_id_mut(&id)
+        {
+            gen_screen_tree_items(node, current);
+        }
+        if server_ctx.shared.pc.is_screen() && server_ctx.shared.pc.id() == Some(id) {
+            let pc = server_ctx.shared.pc;
+            let pc = match pc {
+                ProjectContext::ScreenWidget(_, widget) if !current.map.sectors.iter().any(|sector| sector.creator_id == widget) => ProjectContext::Screen(id),
+                _ => pc,
+            };
+            set_project_context(ctx, ui, project, server_ctx, pc);
+            if let Some(mut runtime) = server_ctx.reference.existing_mut() {
+                runtime.set_dirty();
+            }
+            ctx.ui.send(TheEvent::Custom(TheId::named("Update Content List"), TheValue::Empty));
+            ctx.ui.send(TheEvent::Custom(TheId::named("Map Selection Changed"), TheValue::Empty));
+        }
+        ctx.ui.invalidate_layout();
+        ctx.ui.invalidate_paint();
     }
 
     fn apply_map_edit_state(
@@ -300,10 +337,31 @@ impl ProjectUndoAtom {
         ctx: &mut TheContext,
         change: &shared::prefab_graph::PrefabGraphChange,
         forward: bool,
-        jobs: &CreatorJobs,
-     reference: &CreatorReference) {
+        server_ctx: &mut CreatorContext,
+    ) {
         if change.apply(project, forward) {
-            crate::block_props::sync_existing_prefab_presentations(project, jobs, reference);
+            let asset_id = change.asset_id();
+            if server_ctx.shared.pc == ProjectContext::Prefab(asset_id)
+                && let Some(asset) = project.block_props.get(&asset_id)
+                && let Some(map) = project.prefab_editor_map.as_mut()
+            {
+                let (source, owners) = crate::block_props::prefab_source_map(asset);
+                map.name = asset.name.clone();
+                if map.geometry_objects != source.geometry_objects
+                    || project.prefab_editor_part_by_object != owners
+                {
+                    map.geometry_objects = source.geometry_objects;
+                    project.prefab_editor_part_by_object = owners;
+                    map.clear_selection();
+                    map.changed = map.changed.wrapping_add(1);
+                    map.update_surfaces();
+                    if let Some(mut scene) = server_ctx.jobs.existing_scene_mut() {
+                        scene.update_map(map.clone());
+                    }
+                    ctx.ui.send(TheEvent::Custom(TheId::named("Update Geometry Overlay 3D"), TheValue::Empty));
+                }
+            }
+            crate::block_props::sync_existing_prefab_presentations(project, &server_ctx.jobs, &server_ctx.reference);
             ctx.ui.send(TheEvent::Custom(
                 TheId::named(crate::docks::blocks::BLOCKS_DOCK_SYNC_EVENT),
                 TheValue::Empty,
@@ -316,6 +374,7 @@ impl ProjectUndoAtom {
     pub fn pc(&self) -> Option<ProjectContext> {
         match self {
             MapEdit(pc, _, _) => Some(*pc),
+            ScreenEdit(id, _, _) => Some(ProjectContext::Screen(*id)),
             RegionEdit(pc, _, _) => Some(*pc),
             RegionPaintEdit(pc, _, _, _) => Some(*pc),
             PrefabPaintEdit(pc, _, _, _) => Some(*pc),
@@ -334,6 +393,7 @@ impl ProjectUndoAtom {
                 "Terrain Sculpt".to_string()
             }
             MapEdit(_, _, _) => "Map Edit".to_string(),
+            ScreenEdit(_, _, _) => "Edit Screen".to_string(),
             RegionEdit(_, _, _) => "Region Edit".to_string(),
             RegionPaintEdit(_, _, _, _) => "Paint Edit".to_string(),
             PrefabPaintEdit(_, _, _, _) => "Prefab Paint Edit".to_string(),
@@ -423,6 +483,9 @@ impl ProjectUndoAtom {
             MapEdit(pc, old, new) => {
                 Self::apply_map_edit_state(project, ui, ctx, server_ctx, *pc, old, Some(new));
             }
+            ScreenEdit(id, old, _) => {
+                Self::apply_screen_edit(project, ui, ctx, server_ctx, *id, old);
+            }
             RegionEdit(pc, old, new) => {
                 if Self::is_iso_paint_only_region_edit(old, new) {
                     Self::apply_region_paint_state(project, ctx, old.id, &old.iso_paint);
@@ -440,7 +503,7 @@ impl ProjectUndoAtom {
                 Self::apply_prefab_asset_state(project, ctx, *asset_id, old, &server_ctx.jobs, &server_ctx.reference);
             }
             PrefabGraphEdit(change) => {
-                Self::apply_prefab_graph_state(project, ctx, change, false, &server_ctx.jobs, &server_ctx.reference);
+                Self::apply_prefab_graph_state(project, ctx, change, false, server_ctx);
             }
             MapMaterialCompositionCreate(pc, old, new, created) => {
                 project.remove_tile(&created.tile.id);
@@ -511,6 +574,19 @@ impl ProjectUndoAtom {
                 shared::runtime_assets::insert_content_into_maps(project);
                 crate::utils::editor_scene_full_rebuild(project, server_ctx);
                 update_region(ctx, &server_ctx.reference);
+                ctx.ui.send(TheEvent::Custom(
+                    TheId::named("Map Selection Changed"),
+                    TheValue::Empty,
+                ));
+                if old.procedural_materials != new.procedural_materials
+                    || old.material_compositions != new.material_compositions
+                    || old.procedural_appearances != new.procedural_appearances
+                {
+                    ctx.ui.send(TheEvent::Custom(
+                        TheId::named("Scepter Materials Published"),
+                        TheValue::Empty,
+                    ));
+                }
                 Self::refresh_prefab_editor_after_project_restore(ctx, server_ctx);
             }
             AddRegion(region) => {
@@ -1155,6 +1231,9 @@ impl ProjectUndoAtom {
             MapEdit(pc, old, new) => {
                 Self::apply_map_edit_state(project, ui, ctx, server_ctx, *pc, new, Some(old));
             }
+            ScreenEdit(id, _, new) => {
+                Self::apply_screen_edit(project, ui, ctx, server_ctx, *id, new);
+            }
             RegionEdit(pc, old, new) => {
                 if Self::is_iso_paint_only_region_edit(old, new) {
                     Self::apply_region_paint_state(project, ctx, new.id, &new.iso_paint);
@@ -1172,7 +1251,7 @@ impl ProjectUndoAtom {
                 Self::apply_prefab_asset_state(project, ctx, *asset_id, new, &server_ctx.jobs, &server_ctx.reference);
             }
             PrefabGraphEdit(change) => {
-                Self::apply_prefab_graph_state(project, ctx, change, true, &server_ctx.jobs, &server_ctx.reference);
+                Self::apply_prefab_graph_state(project, ctx, change, true, server_ctx);
             }
             MapMaterialCompositionCreate(pc, old, new, created) => {
                 created.install(project);
@@ -1243,6 +1322,19 @@ impl ProjectUndoAtom {
                 shared::runtime_assets::insert_content_into_maps(project);
                 crate::utils::editor_scene_full_rebuild(project, server_ctx);
                 update_region(ctx, &server_ctx.reference);
+                ctx.ui.send(TheEvent::Custom(
+                    TheId::named("Map Selection Changed"),
+                    TheValue::Empty,
+                ));
+                if old.procedural_materials != new.procedural_materials
+                    || old.material_compositions != new.material_compositions
+                    || old.procedural_appearances != new.procedural_appearances
+                {
+                    ctx.ui.send(TheEvent::Custom(
+                        TheId::named("Scepter Materials Published"),
+                        TheValue::Empty,
+                    ));
+                }
                 Self::refresh_prefab_editor_after_project_restore(ctx, server_ctx);
             }
             AddRegion(region) => {

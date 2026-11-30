@@ -5,10 +5,13 @@ pub(crate) fn draw_button_chrome(
     bounds: ThePixelRect,
     fill_role: TheThemePaints,
     border: RGBA,
+    fill_override: Option<RGBA>,
     style: &mut Box<dyn TheStyle>,
     ctx: &mut TheContext,
 ) {
-    let fill = style.theme().paint(fill_role, bounds);
+    let fill = fill_override
+        .map(ThePaint::solid)
+        .unwrap_or_else(|| style.theme().paint(fill_role, bounds));
     let radius = style.theme().metric(ControlCornerRadius);
     let border = ThePaint::solid(border);
     let width = buffer.dim().width.max(0) as usize;

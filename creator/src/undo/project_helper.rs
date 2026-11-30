@@ -1399,6 +1399,7 @@ pub fn set_project_context(
                 .set_dock("Tilemap".into(), ui, ctx, project, server_ctx);
         }
         ProjectContext::Screen(id) => {
+            server_ctx.shared.curr_screen = id;
             // Screens are always edited in 2D preview mode.
             server_ctx.shared.editor_view_mode = EditorViewMode::D2;
             ui.set_widget_value("Editor View Switch", ctx, TheValue::Int(0));
@@ -1418,6 +1419,7 @@ pub fn set_project_context(
             );
         }
         ProjectContext::ScreenSettings(id) => {
+            server_ctx.shared.curr_screen = id;
             server_ctx.shared.editor_view_mode = EditorViewMode::D2;
             ui.set_widget_value("Editor View Switch", ctx, TheValue::Int(0));
             if let Some(screen) = project.screens.get(&id) {
@@ -1431,6 +1433,7 @@ pub fn set_project_context(
                 .set_dock("Data".into(), ui, ctx, project, server_ctx);
         }
         ProjectContext::ScreenWidget(id, _widget_id) => {
+            server_ctx.shared.curr_screen = id;
             // Screens are always edited in 2D preview mode.
             server_ctx.shared.editor_view_mode = EditorViewMode::D2;
             ui.set_widget_value("Editor View Switch", ctx, TheValue::Int(0));

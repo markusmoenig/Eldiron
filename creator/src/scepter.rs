@@ -52,10 +52,17 @@ impl Default for ScepterRegionRequest {
 #[derive(Debug)]
 pub struct ScepterService {
     address: String,
-    started: bool,
+    http: HttpStatus,
     tx: Option<WakeSender<ScepterEvent>>,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
+}
+
+#[derive(Debug)]
+enum HttpStatus {
+    Disabled,
+    Unavailable,
+    Listening,
 }
 
 impl ScepterService {
@@ -64,30 +71,42 @@ impl ScepterService {
     }
 
     pub fn start_with_wake(wake: Option<ApplicationWake>) -> (Self, Receiver<ScepterEvent>) {
+        #[cfg(target_os = "macos")]
+        let listen = !macos_app_sandbox();
+        #[cfg(not(target_os = "macos"))]
+        let listen = true;
+        Self::start(wake, listen)
+    }
+
+    fn start(wake: Option<ApplicationWake>, listen: bool) -> (Self, Receiver<ScepterEvent>) {
         let (tx, rx) = channel();
         let tx = WakeSender::new(tx, wake);
         let address = format!("{SCEPTER_HOST}:{SCEPTER_PORT}");
         let mut service = Self {
             address: address.clone(),
-            started: false,
-            tx: None,
+            http: HttpStatus::Disabled,
+            // In-process authoring uses this queue even if the HTTP port is busy.
+            tx: Some(tx.clone()),
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
         };
+        if !listen {
+            return (service, rx);
+        }
         let listener = match TcpListener::bind(&address).and_then(|listener| {
             listener.set_nonblocking(true)?;
             Ok(listener)
         }) {
             Ok(listener) => listener,
             Err(err) => {
+                service.http = HttpStatus::Unavailable;
                 let _ = tx.send(ScepterEvent::ServiceError(format!(
                     "could not start local Scepter API at {address}: {err}"
                 )));
                 return (service, rx);
             }
         };
-        service.started = true;
-        service.tx = Some(tx.clone());
+        service.http = HttpStatus::Listening;
         let stop = service.stop.clone();
         service.worker = Some(thread::spawn(move || run_listener(listener, tx, stop)));
 
@@ -95,15 +114,82 @@ impl ScepterService {
     }
 
     pub fn status_line(&self) -> String {
-        if self.started {
-            format!(
+        match self.http {
+            HttpStatus::Disabled => "Scepter is available inside Creator.".into(),
+            HttpStatus::Unavailable => format!("Scepter API unavailable at {}", self.address),
+            HttpStatus::Listening => format!(
                 "Scepter API listening on http://{}/scepter/ping",
                 self.address
-            )
-        } else {
-            format!("Scepter API unavailable at {}", self.address)
+            ),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_app_sandbox() -> bool {
+    use core_foundation::{
+        base::{CFAllocatorRef, CFType, CFTypeRef, TCFType},
+        boolean::CFBoolean,
+        string::{CFString, CFStringRef},
+    };
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecTaskCreateFromSelf(allocator: CFAllocatorRef) -> CFTypeRef;
+        fn SecTaskCopyValueForEntitlement(
+            task: CFTypeRef,
+            entitlement: CFStringRef,
+            error: *mut CFTypeRef,
+        ) -> CFTypeRef;
+    }
+
+    // The sandboxed bundle grants inbound sockets for the OAuth callback.
+    // Keep its Scepter command surface confined to Creator's own queue.
+    let entitlement = CFString::new("com.apple.security.app-sandbox");
+    let task = unsafe { SecTaskCreateFromSelf(std::ptr::null()) };
+    if task.is_null() {
+        return true;
+    }
+    let task = unsafe { CFType::wrap_under_create_rule(task) };
+    let value = unsafe {
+        SecTaskCopyValueForEntitlement(
+            task.as_CFTypeRef(),
+            entitlement.as_concrete_TypeRef(),
+            std::ptr::null_mut(),
+        )
+    };
+    if value.is_null() {
+        return false;
+    }
+    unsafe { CFType::wrap_under_create_rule(value) }
+        .downcast_into::<CFBoolean>()
+        .is_some_and(bool::from)
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[test]
+fn assistant_can_submit_an_internal_job_with_http_disabled() {
+    let (service, receiver) = ScepterService::start(None, false);
+    let cancel = Arc::new(AtomicBool::new(false));
+    service
+        .sender()
+        .unwrap()
+        .send(ScepterEvent::Execute {
+            request: eldiron_scepter::ScepterRequest {
+                request_id: None,
+                session: None,
+                revision: None,
+                command: ScepterCommand::EditorContext,
+            },
+            job: Arc::new(jobs::Job::for_assistant(cancel.clone())),
+        })
+        .unwrap();
+    let ScepterEvent::Execute { job, .. } = receiver.try_recv().unwrap() else {
+        panic!("Expected an internal Scepter command");
+    };
+    cancel.store(true, Ordering::Release);
+    assert!(!job.begin());
+    assert_eq!(job.response(Duration::ZERO)["status"], "cancelled");
 }
 
 impl Drop for ScepterService {
