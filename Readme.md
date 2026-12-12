@@ -22,6 +22,14 @@ For a more detailed feature overview please visit [Eldiron.com](https://eldiron.
 | :---: | :---: | :---: |
 | ![Hideout 2D in Eldiron Creator v0.96.0](docs/static/img/creator/hideout2d-v096.png) | ![Wayfarer's Rest in 2D Iso in Eldiron Creator v0.96.0](docs/static/img/iso/wayfarers-rest-v096.png) | ![Stonefall Dungeon first-person gameplay in Eldiron Creator v0.96.0](docs/static/img/creator/stonefall-first-person-v096.png) |
 
+## Support Eldiron with Ultimate RPG Creator
+
+I’ve spent more than five years building Eldiron to support everything from interactive fiction to 3D RPGs. I designed [Ultimate RPG Creator](https://ultimaterpg.app/) as a powerful companion to Eldiron, focused specifically on tile-based adventures in the spirit of *Ultima IV* and *Ultima V*.
+
+Build single-player RPGs and MMOs with recruitable companions and turn-based battles. Use visual scripting to make quests respond to players’ choices.
+
+I made Ultimate RPG Creator a commercial app so **every purchase directly supports my work on the broader open-source Eldiron project**. If you’ve contributed more than $20 to [Eldiron on Patreon](https://www.patreon.com/eldiron), you can claim a free license in the [Eldiron Discord](https://discord.gg/ZrNj6baSZU).
+
 ## Source Code
 
 Eldiron's embedded workspace crates cover the editor, engine, rendering and
@@ -48,7 +56,7 @@ See [Procedural Materials](docs/docs/building_maps/procedural_materials.md),
 [Appearance](docs/docs/characters_items/appearance.md) and
 [Rigging](docs/docs/characters_items/rigging.md) for the current workflows.
 
-Over the past five years, Eldiron has gone through several major iterations. As a result, some parts of the code are in the process of being consolidated or phased out as the project moves toward a cleaner v1 architecture.
+Eldiron has gone through several major iterations. As a result, some parts of the code are in the process of being consolidated or phased out as the project moves toward a cleaner v1 architecture.
 
 ---
 

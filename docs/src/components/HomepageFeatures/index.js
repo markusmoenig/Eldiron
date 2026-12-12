@@ -1,5 +1,6 @@
 import Link from "@docusaurus/Link";
 import useBaseUrl from "@docusaurus/useBaseUrl";
+import clsx from "clsx";
 import { homepageContent } from "./content";
 import styles from "./styles.module.css";
 
@@ -125,29 +126,34 @@ function GeneralFeaturesSection({ section }) {
 }
 
 function AnnouncementSection({ section }) {
+  const visual = section.screenshot ?? section.thumbnail;
+
   return (
     <section className={styles.announcementSection}>
       <div
-        className={`${styles.announcementPanel} ${
-          section.thumbnail ? "" : styles.announcementPanelTextOnly
-        }`}
+        className={clsx(styles.announcementPanel, {
+          [styles.announcementPanelTextOnly]: !visual,
+          [styles.announcementPanelWithScreenshot]: section.screenshot,
+        })}
       >
         <div className={styles.announcementCopy}>
           <p className={styles.announcementEyebrow}>{section.eyebrow}</p>
           <h2>{section.title}</h2>
-          {section.paragraphs.map((paragraph) => (
-            <p className={styles.announcementText} key={paragraph}>
+          {section.paragraphs.map((paragraph, index) => (
+            <p className={styles.announcementText} key={index}>
               {paragraph}
             </p>
           ))}
           <Link to={section.href}>{section.linkLabel}</Link>
         </div>
-        {section.thumbnail && (
+        {visual && (
           <div className={styles.announcementThumbnailWrap}>
             <Screenshot
               className={styles.announcementThumbnail}
-              src={section.thumbnail.image}
-              alt={section.thumbnail.alt}
+              src={visual.image}
+              alt={visual.alt}
+              width={visual.width}
+              height={visual.height}
             />
           </div>
         )}

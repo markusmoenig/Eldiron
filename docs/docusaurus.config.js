@@ -374,6 +374,10 @@ const config = {
                 label: "GitHub",
                 to: "https://github.com/markusmoenig/Eldiron",
               },
+              {
+                label: "Ultimate RPG Creator",
+                to: "https://ultimaterpg.app/",
+              },
             ],
           },
         ],

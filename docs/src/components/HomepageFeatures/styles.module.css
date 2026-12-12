@@ -184,6 +184,12 @@
   grid-template-columns: 1fr;
 }
 
+@media screen and (min-width: 997px) {
+  .announcementPanel.announcementPanelWithScreenshot {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .announcementEyebrow {
   display: inline-block;
   margin: 0 0 0.65rem;
@@ -224,6 +230,11 @@
   aspect-ratio: 4 / 3;
   object-fit: cover;
   object-position: center;
+}
+
+.announcementPanelWithScreenshot .announcementThumbnail {
+  aspect-ratio: auto;
+  height: auto;
 }
 
 .formatStack {
@@ -356,6 +367,10 @@
 
   .announcementThumbnailWrap {
     max-width: 26rem;
+  }
+
+  .announcementPanelWithScreenshot .announcementThumbnailWrap {
+    max-width: 100%;
   }
 
   .heroTitle {

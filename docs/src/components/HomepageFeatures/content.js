@@ -1,3 +1,5 @@
+import Link from "@docusaurus/Link";
+
 export const homepageContent = {
   hero: {
     eyebrow: "Retro RPG Creator",
@@ -47,15 +49,27 @@ export const homepageContent = {
       type: "announcement",
     },
     {
-      key: "multiplayer-announcement",
-      eyebrow: "Multiplayer Preview",
-      title: "Host a shared world with Eldiron",
+      key: "ultimate-rpg-creator",
+      eyebrow: "Support Eldiron",
+      title: "Ultimate RPG Creator",
       paragraphs: [
-        "Dedicated multiplayer is already implemented in Eldiron v0.96. A server runs the shared world and saves character progress and world state between sessions. Players can connect from the desktop or WebGPU browser client, and Creator can export a client package for your server.",
-        "We’re preparing a public demo so you can soon join a shared world and explore it with other players.",
+        "I’ve spent more than five years building Eldiron to support everything from interactive fiction to 3D RPGs. I designed Ultimate RPG Creator as a powerful companion to Eldiron, focused specifically on tile-based adventures in the spirit of Ultima IV and V.",
+        "Build single-player RPGs and MMOs with recruitable companions and turn-based battles. Use visual scripting to make quests respond to players’ choices.",
+        <>
+          I made Ultimate RPG Creator a commercial app so every purchase directly
+          supports my work on the broader open-source Eldiron project. If you’ve
+          contributed more than $20 to Eldiron on Patreon, claim your free
+          license in the <Link to="https://discord.gg/ZrNj6baSZU">Eldiron Discord</Link>.
+        </>,
       ],
-      href: "/docs/creator/public_client_export",
-      linkLabel: "Read the multiplayer setup guide",
+      href: "https://ultimaterpg.app/",
+      linkLabel: "Visit Ultimate RPG Creator",
+      screenshot: {
+        image: "/img/screenshots/ultimate-rpg-creator.webp",
+        width: 800,
+        height: 507,
+        alt: "Ultimate RPG Creator showing a castle on a forested coast between the tile palette and terrain inspector",
+      },
       type: "announcement",
     },
     {
